@@ -106,7 +106,7 @@ function _adaptive_prompt_edit() {
         return
     fi
 
-    logc "\n{{BOLD}}9. Prompt editing{{RESET}}"
+    logc "\n{{BOLD}}10. Prompt editing{{RESET}}"
     if [[ "$-" != *i* ]]; then
         logc "    - skipped because prompt editing requires an interactive shell"
         return 0
@@ -178,8 +178,8 @@ function _adaptive_report_cmd_e() {
 #
 # Runs the host setup from utils/bootstrap.sh: asks, in turn, whether to
 # install Starship, switch a bash login shell to zsh or upgrade Bash 3, the
-# build tools, core utilities, uv, Node.js and npm, Bun, Rust and the AI agent
-# CLIs, and enable prompt editing.
+# build tools, core utilities, uv, Node.js and npm, Bun, Rust, Neovim and
+# tree-hugger, and the AI agent CLIs, and enable prompt editing.
 #
 # With `--first-run` (how adaptive_setup calls it) it runs at most once
 # per host -- `~/.adaptive-initialized` records that it has run. Called
@@ -225,6 +225,9 @@ function adaptive_bootstrap() {
     if declare -f append_to_path > /dev/null 2>&1; then
         append_to_path
     fi
+    if declare -f use_adaptive_editor_paths > /dev/null 2>&1; then
+        use_adaptive_editor_paths
+    fi
     local tool
     for tool in starship uv cargo rustup; do
         if has_command "${tool}"; then
@@ -259,6 +262,7 @@ function adaptive_setup() {
 
     # Add tool directories before detecting commands for aliases.
     append_to_path # Add detected paths (e.g., ~/.local/bin, ~/.cargo/bin) to PATH
+    use_adaptive_editor_paths
     set_aliases
 
     if is_zsh; then

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # Source guard - prevents re-execution when sourced multiple times
-[[ -n "${__ENV_SH_LOADED:-}" ]] && declare -f "append_to_path" "windows_node_bin_dir" > /dev/null && return
+[[ -n "${__ENV_SH_LOADED:-}" ]] && declare -f "append_to_path" "use_adaptive_editor_paths" > /dev/null && return
 __ENV_SH_LOADED=1
 
 # append_to_path <path>
@@ -52,6 +52,43 @@ function windows_node_bin_dir() {
     if [ -n "${program_files}" ] && is_windows && has_command "cygpath"; then
         cygpath -u "${program_files}/nodejs"
     fi
+}
+
+# adaptive_editor_install_dir
+#
+# Prints the directory containing Adaptive's Neovim and tree-hugger installs.
+function adaptive_editor_install_dir() {
+    printf '%s\n' "${HOME}/.local/share/adaptive"
+}
+
+# use_adaptive_editor_paths
+#
+# Gives the verified Neovim release and tree-hugger install precedence over
+# older binaries. Works in both the bootstrap child and the caller's shell.
+function use_adaptive_editor_paths() {
+    local -r root="$(adaptive_editor_install_dir)"
+    local -r marker="${root}/neovim/active" release_pattern='^release\.[[:alnum:]]+/nvim[[:alnum:]_-]*/bin$'
+    local hug_bin="${root}/tree-hugger/bin" nvim_bin="" relative_bin
+    if [ -r "${marker}" ] && IFS= read -r relative_bin < "${marker}" &&
+        [[ "${relative_bin}" =~ ${release_pattern} ]]; then
+        nvim_bin="${root}/neovim/${relative_bin}"
+    fi
+    [ -x "${hug_bin}/hug" ] || [ -x "${hug_bin}/hug.exe" ] || hug_bin=""
+    [ -x "${nvim_bin}/nvim" ] || [ -x "${nvim_bin}/nvim.exe" ] || nvim_bin=""
+
+    local bin_dir entry remaining
+    for bin_dir in "${hug_bin}" "${nvim_bin}"; do
+        [ -n "${bin_dir}" ] || continue
+        entry=":${bin_dir}:"
+        remaining=":${PATH:-}:"
+        while [[ "${remaining}" == *"${entry}"* ]]; do
+            remaining="${remaining%%"${entry}"*}:${remaining#*"${entry}"}"
+        done
+        remaining="${remaining#:}"
+        remaining="${remaining%:}"
+        export PATH="${bin_dir}${remaining:+:${remaining}}"
+    done
+    hash -r 2> /dev/null || true
 }
 
 # CLI invocation handler - allows running script directly with a function name

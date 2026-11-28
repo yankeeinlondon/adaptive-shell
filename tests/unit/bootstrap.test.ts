@@ -582,24 +582,61 @@ install_core_util fx`
       expect(result.calls[1]).toMatch(/rustup-init\.exe -y$/)
     })
 
-    it('installs cargo-binstall with `cargo install`', () => {
+    it('updates stable Rust and uses it to install cargo-binstall', () => {
       const result = runBootstrap({
         script: 'install_cargo_binstall',
-        commands: ['cargo', 'cc', 'make']
+        commands: ['cargo', 'rustup', 'cc', 'make']
       })
 
-      expect(result.calls).toEqual(['cargo install --locked cargo-binstall'])
+      expect(result.calls).toEqual([
+        'rustup update stable --no-self-update',
+        'rustup run stable cargo install --locked cargo-binstall'
+      ])
+    })
+
+    it('stops before compiling if the stable toolchain update fails', () => {
+      const result = runBootstrap({
+        script: 'install_cargo_binstall',
+        commands: ['cargo', 'rustup', 'cc', 'make'],
+        failingCalls: ['rustup update stable']
+      })
+
+      expect(result.code).toBe(1)
+      expect(result.calls).toEqual(['rustup update stable --no-self-update'])
+    })
+
+    it('sets up rustup alongside a distro Cargo', () => {
+      const result = runBootstrap({
+        commands: ['cargo', 'curl', 'cc', 'make'],
+        script: `
+eval "recording_$(declare -f _bootstrap_exec)"
+_bootstrap_exec() {
+  recording__bootstrap_exec "$@" || return
+  if [[ "$1" == sh && "$*" == *" --no-modify-path" ]]; then
+    [ "$RUSTUP_INIT_SKIP_PATH_CHECK" = yes ] || return 1
+    MOCK_COMMANDS+="rustup "
+  fi
+}
+install_cargo_binstall`
+      })
+
+      expect(result.calls[0]).toContain('https://sh.rustup.rs')
+      expect(result.calls[1]).toMatch(/^sh \S+ -y --no-modify-path$/)
+      expect(result.calls.slice(2)).toEqual([
+        'rustup update stable --no-self-update',
+        'rustup run stable cargo install --locked cargo-binstall'
+      ])
     })
 
     it('installs build tools before compiling cargo-binstall when there is no compiler', () => {
       const result = runBootstrap({
         script: 'install_cargo_binstall',
-        commands: ['cargo', 'apt-get'],
+        commands: ['cargo', 'rustup', 'apt-get'],
         uid: 0
       })
 
       expect(result.calls).toContain('env DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential')
-      expect(result.calls[result.calls.length - 1]).toBe('cargo install --locked cargo-binstall')
+      expect(result.calls[result.calls.length - 1]).toBe('rustup run stable cargo install --locked cargo-binstall')
     })
   })
 
@@ -845,6 +882,7 @@ bootstrap_step_build_tools() { :; }
 bootstrap_step_core_utils() { :; }
 bootstrap_step_javascript() { :; }
 bootstrap_step_rust() { :; }
+bootstrap_step_neovim() { :; }
 bootstrap_step_ai_agents() { :; }
 adaptive_bootstrap_run`
 
@@ -930,6 +968,7 @@ bootstrap_step_build_tools() { :; }
 bootstrap_step_core_utils() { :; }
 bootstrap_step_uv() { :; }
 bootstrap_step_rust() { :; }
+bootstrap_step_neovim() { :; }
 bootstrap_step_ai_agents() { :; }
 adaptive_bootstrap_run`
 
@@ -1027,6 +1066,143 @@ ${runJavaScriptStep}`
       expect(result.calls[0]).toContain(nodePackage)
       expect(result.calls.some(call => call.includes(bunInstaller))).toBe(true)
       expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: Node.js, npm, Bun')
+    })
+  })
+
+  describe('Neovim setup', () => {
+    const runNeovimStep = `
+bootstrap_step_starship() { :; }
+bootstrap_step_shell() { :; }
+bootstrap_step_build_tools() { :; }
+bootstrap_step_core_utils() { :; }
+bootstrap_step_uv() { :; }
+bootstrap_step_javascript() { :; }
+bootstrap_step_rust() { :; }
+bootstrap_step_ai_agents() { :; }
+adaptive_bootstrap_run`
+
+    it.each([
+      ['v0.11.10', 1],
+      ['v0.12.0-dev-100+gabc', 1],
+      ['v0.12.0', 0],
+      ['v0.12.10', 0],
+      ['v0.13.0-dev-100', 0],
+      ['v1.0.0', 0]
+    ])('checks the minimum version for %s', (version, code) => {
+      expect(runBootstrap({ script: `_neovim_version_is_modern ${version}` }).code).toBe(code)
+    })
+
+    it('warns about an old version and offers to upgrade after asking', () => {
+      const result = runBootstrap({
+        commands: ['nvim'],
+        script: `
+neovim_version() { printf '%s\\n' v0.11.10; }
+confirm() { echo "ASKED: $1"; return 1; }
+${runNeovimStep}`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.stderr).toContain('Neovim v0.11.10 is older than v0.12.0')
+      expect(result.stdout).toContain('ASKED: Install the latest stable Neovim and tree-hugger (hug)?')
+      expect(result.calls).toEqual([])
+    })
+
+    it('only offers tree-hugger when the current Neovim is modern', () => {
+      const result = runBootstrap({
+        commands: ['nvim'],
+        script: `
+neovim_version() { printf '%s\\n' v0.12.1; }
+confirm() { echo "ASKED: $1"; return 1; }
+${runNeovimStep}`
+      })
+
+      expect(result.stdout.trim()).toBe('ASKED: Install tree-hugger (hug) for Neovim?')
+      expect(result.calls).toEqual([])
+    })
+
+    const recordInstall = `
+_bootstrap_refresh_path() { use_adaptive_editor_paths; }
+eval "recording_$(declare -f _bootstrap_exec)"
+_bootstrap_exec() {
+  recording__bootstrap_exec "$@" || return
+  case "$1" in
+    mkdir|mv) command "$@" ;;
+    tar|unzip)
+      local archive="$3" destination="$5" bundle
+      bundle="\${archive##*/}"
+      bundle="\${bundle%.tar.gz}"
+      bundle="\${bundle%.zip}"
+      mkdir -p "$destination/$bundle/bin"
+      printf '#!/bin/sh\\necho "NVIM %s"\\n' "\${RELEASE_VERSION:-v0.12.6}" > "$destination/$bundle/bin/nvim"
+      cp "$destination/$bundle/bin/nvim" "$destination/$bundle/bin/nvim.exe"
+      chmod +x "$destination/$bundle/bin/"*
+      ;;
+    cargo)
+      local output_dir="$(adaptive_editor_install_dir)/tree-hugger/bin"
+      mkdir -p "$output_dir"
+      printf '#!/bin/sh\\necho "Tree Hugger diagnostics and symbol tooling"\\n' > "$output_dir/hug"
+      chmod +x "$output_dir/hug"
+      ;;
+  esac
+}
+`
+
+    it('activates the new Neovim ahead of the old binary and reports both installs', () => {
+      const result = runBootstrap({
+        commands: ['curl', 'tar', 'cargo', 'nvim', 'hug'],
+        script: `
+mkdir "$HOME/old-bin"
+printf '#!/bin/sh\\necho "NVIM v0.11.10"\\n' > "$HOME/old-bin/nvim"
+printf '#!/bin/sh\\necho "Unrelated hug"\\n' > "$HOME/old-bin/hug"
+chmod +x "$HOME/old-bin/nvim" "$HOME/old-bin/hug"
+export PATH="$HOME/old-bin:$PATH"
+${recordInstall}
+confirm() { return 0; }
+${runNeovimStep}
+command -v nvim
+command -v hug`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.calls.some(call => call.includes('neovim/neovim/releases/latest/download/nvim-linux-'))).toBe(true)
+      expect(result.calls.some(call => call.includes('--tag tree-hugger-cli-v0.1.0 tree-hugger-cli'))).toBe(true)
+      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: Neovim, tree-hugger')
+      expect(result.stdout).toContain('/.local/share/adaptive/neovim/release.')
+      expect(result.stdout).toContain('/.local/share/adaptive/tree-hugger/bin/hug')
+    })
+
+    it('selects and activates the Windows ARM64 ZIP', () => {
+      const result = runBootstrap({
+        host: 'windows',
+        commands: ['curl', 'unzip'],
+        script: `
+${recordInstall}
+uname() { echo aarch64; }
+_install_neovim_distribution neovim/neovim || exit
+cat "$(adaptive_editor_install_dir)/neovim/active"`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.calls.some(call => call.endsWith('/nvim-win-arm64.zip'))).toBe(true)
+      expect(result.stdout.trim()).toMatch(/^release\.[^/]+\/nvim-win-arm64\/bin$/)
+    })
+
+    it('keeps the active release marker when the new archive contains an old version', () => {
+      const result = runBootstrap({
+        commands: ['curl', 'tar'],
+        env: { RELEASE_VERSION: 'v0.11.10' },
+        script: `
+${recordInstall}
+root="$(adaptive_editor_install_dir)/neovim"
+mkdir -p "$root"
+echo release.previous/nvim-linux-arm64/bin > "$root/active"
+if _install_neovim_distribution neovim/neovim; then exit 2; fi
+cat "$root/active"`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.stdout.trim()).toBe('release.previous/nvim-linux-arm64/bin')
+      expect(result.calls.some(call => call.startsWith('mv '))).toBe(false)
     })
   })
 
@@ -1172,8 +1348,8 @@ configure_starship_prompt`], {
       expect(result.status).toBe(0)
       expect(result.stderr).toContain('    - configured the Starship prompt')
       expect(config).toContain('format = """\n$username$hostname$directory\n$character"""')
-      expect(config).toContain('format = "[@$hostname]($style)"')
-      expect(config).toContain('style = "bold dimmed green"')
+      expect(config).toContain('format = "[@](dimmed $style)[$hostname](bold $style)"')
+      expect(config).toContain('style = "green"')
       expect(config).toContain('show_always = true')
       expect(config).toContain('[directory]\nformat = " in [$path]($style) "')
       expect(config).toContain('[container]\ndisabled = false')
@@ -1186,12 +1362,12 @@ configure_starship_prompt`], {
         'format = "${username}${hostname}$character"',
         '[username]',
         'show_always = true',
-        'style_user = "#fe9200"',
-        'style_root = "#fe9200"',
+        'style_user = "bold #fe9200"',
+        'style_root = "bold #fe9200"',
         'format = "[$user]($style)"',
         '[hostname]',
         'ssh_only = false',
-        'format = "[@](#0078ae)[$hostname](#0078ae) "',
+        'format = "[@](dimmed #0078ae)[$hostname](bold #0078ae) "',
         ''
       ].join('\n')
       writeConfig(existing)
@@ -1202,6 +1378,34 @@ configure_starship_prompt`], {
       expect(result.stdout).not.toContain('ASKED')
       expect(result.stderr).toContain('    - the Starship prompt already shows')
       expect(readFileSync(configPath(), 'utf-8')).toBe(existing)
+    })
+
+    it('restyles an existing two-color prompt while preserving custom colors', () => {
+      const existing = [
+        'format = "$username$hostname$character"',
+        '[username]',
+        'show_always = true',
+        'style_user = "dimmed #fe9200"',
+        'style_root = "dimmed #df6a10"',
+        'format = "[$user]($style)"',
+        '[hostname]',
+        'ssh_only = false',
+        'style = "bold dimmed #0078ae"',
+        'format = "[@$hostname]($style) "',
+        ''
+      ].join('\n')
+      writeConfig(existing)
+
+      const result = configure()
+      const config = readFileSync(configPath(), 'utf-8')
+
+      expect(result.status).toBe(0)
+      expect(result.stdout).toContain('ASKED: Show username@hostname')
+      expect(config).toContain('style_user = "bold #fe9200"')
+      expect(config).toContain('style_root = "bold #df6a10"')
+      expect(config).toContain('style = "#0078ae"')
+      expect(config).toContain('format = "[@](dimmed $style)[$hostname](bold $style) "')
+      expect(configure().stdout).not.toContain('ASKED')
     })
 
     it('reports an already-configured prompt on the next run', () => {
@@ -1241,11 +1445,11 @@ configure_starship_prompt`], {
   describe('resources/starship.toml', () => {
     const template = readFileSync(join(REPO_ROOT, 'resources', 'starship.toml'), 'utf-8')
 
-    it('always shows `user@host` with @host in green', () => {
+    it('renders bold names with a dimmed @ and keeps @host green', () => {
       expect(template).toMatch(/\[username\][^[]*show_always = true/)
       expect(template).toMatch(/\[hostname\][^[]*ssh_only = false/)
-      expect(template).toMatch(/\[hostname\][^[]*style = "bold dimmed green"/)
-      expect(template).toMatch(/\[hostname\][^[]*format = "\[@\$hostname\]\(\$style\) in "/)
+      expect(template).toMatch(/\[hostname\][^[]*style = "green"/)
+      expect(template).toContain('format = "[@](dimmed $style)[$hostname](bold $style) in "')
     })
 
     it('disables the container module that renders [Systemd]', () => {
@@ -1675,7 +1879,7 @@ has_function edit_prompt
       const result = runPromptEdit()
       expect(result.status).toBe(0)
       expect(result.stdout).toContain('PROMPT: Enable Ctrl+X Ctrl+E')
-      expect(result.stderr).toContain('9. Prompt editing')
+      expect(result.stderr).toContain('10. Prompt editing')
       expect(result.stderr).toContain('for this and future interactive shells')
       expect(result.stderr).toMatch(/Cmd\+E (shell binding is ready|uses Bash's edit-and-execute binding)/)
       expect(existsSync(join(home, '.adaptive-prompt-edit'))).toBe(true)
@@ -1683,7 +1887,7 @@ has_function edit_prompt
       const next = runPromptEdit({ offer: false })
       expect(next.status).toBe(0)
       expect(next.stdout).toBe('')
-      expect(next.stderr).not.toContain('9. Prompt editing')
+      expect(next.stderr).not.toContain('10. Prompt editing')
     })
 
     it('skips the offer when zoxide is installed', () => {

@@ -12,11 +12,11 @@ format = "[$user]($style)"
 style_user = "bold yellow"
 style_root = "bold red"
 
-# `@host` -- always shown together in green.
+# `@host` -- green throughout, with a dimmed separator and bold host.
 [hostname]
 ssh_only = false
-style = "bold dimmed green"
-format = "[@$hostname]($style) in "
+style = "green"
+format = "[@](dimmed $style)[$hostname](bold $style) in "
 
 # The container module prints `[Systemd]` on the second line of the
 # prompt of any host where `/run/systemd/container` exists, which is noise

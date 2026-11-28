@@ -12,7 +12,8 @@
 #   5. uv (Python package and project manager)
 #   6. Node.js and npm, plus a separate offer for Bun
 #   7. Rust (via rustup) plus `cargo-binstall`
-#   8. a set of AI agent CLIs (only when `curl` is available)
+#   8. Neovim and tree-hugger
+#   9. a set of AI agent CLIs (only when `curl` is available)
 #
 # Everything here is written for bash 3.2+ and runs in a bash child
 # process -- `adaptive.sh` may be sourced from zsh, but the install logic
@@ -199,7 +200,7 @@ function _bootstrap_refresh_path() {
         fi
     done
     export PATH
-    hash -r 2> /dev/null || true
+    use_adaptive_editor_paths
 }
 
 # ---------------------------------------------------------------------------
@@ -846,13 +847,20 @@ function install_bun_for_host() {
 # Rust
 # ---------------------------------------------------------------------------
 
-# install_rust_toolchain
+# install_rust_toolchain [--with-rustup]
 #
 # Installs Rust via rustup: the official rustup-init on macOS, Linux and
 # Windows; rustup from nixpkgs on NixOS (rustup's own downloads are not
 # patched for NixOS).
 function install_rust_toolchain() {
-    if has_command "cargo"; then
+    local -a init_args=(-y)
+    if [ "${1:-}" = "--with-rustup" ]; then
+        has_command "rustup" && return 0
+        # A system Cargo may already be on PATH. Install a user toolchain
+        # alongside it and let the caller select the new toolchain explicitly.
+        local -x RUSTUP_INIT_SKIP_PATH_CHECK=yes
+        init_args+=(--no-modify-path)
+    elif has_command "cargo"; then
         return 0
     fi
 
@@ -869,10 +877,10 @@ function install_rust_toolchain() {
         _bootstrap_exec curl --proto '=https' --tlsv1.2 -fsSL -o "${tmp}/rustup-init.exe" \
             "https://win.rustup.rs/${arch}" || return 1
         chmod +x "${tmp}/rustup-init.exe" 2> /dev/null || true
-        _bootstrap_exec "${tmp}/rustup-init.exe" -y || return 1
+        _bootstrap_exec "${tmp}/rustup-init.exe" "${init_args[@]}" < /dev/null || return 1
         rm -rf "${tmp}"
     else
-        _run_remote_script "https://sh.rustup.rs" sh -y < /dev/null || return 1
+        _run_remote_script "https://sh.rustup.rs" sh "${init_args[@]}" < /dev/null || return 1
     fi
 
     _bootstrap_refresh_path
@@ -881,10 +889,8 @@ function install_rust_toolchain() {
 
 # install_cargo_binstall [--existing-build-tools]
 #
-# Installs `cargo-binstall` with `cargo install`, which compiles it and so
-# needs a C toolchain/linker -- installed first when missing (except on
-# Windows, where the MSVC Build Tools are a separate, multi-GB choice).
-# In bootstrap the toolchain is offered in its own step.
+# Builds `cargo-binstall` with the updated stable Rust toolchain. A C
+# compiler and linker are prerequisites. Bootstrap offers them separately.
 function install_cargo_binstall() {
     if has_command "cargo-binstall"; then
         return 0
@@ -900,10 +906,167 @@ function install_cargo_binstall() {
         install_build_tools_for_host || return 1
     fi
 
-    logc "    - installing {{BOLD}}{{BLUE}}cargo-binstall{{RESET}} {{DIM}}(cargo install --locked cargo-binstall){{RESET}}"
-    _bootstrap_exec cargo install --locked cargo-binstall < /dev/null || return 1
+    if ! has_command "rustup"; then
+        install_rust_toolchain --with-rustup || return 1
+        has_command "rustup" || return 1
+    fi
+    logc "    - updating stable Rust and Cargo"
+    _bootstrap_exec rustup update stable --no-self-update < /dev/null || return 1
+    logc "    - installing {{BOLD}}{{BLUE}}cargo-binstall{{RESET}} with stable Cargo"
+    _bootstrap_exec rustup run stable cargo install --locked cargo-binstall < /dev/null || return 1
     _bootstrap_refresh_path
     has_command "cargo-binstall"
+}
+
+# ---------------------------------------------------------------------------
+# Neovim and tree-hugger
+# ---------------------------------------------------------------------------
+
+# neovim_version <executable>
+#
+# Prints the Neovim version reported by the given executable.
+function neovim_version() {
+    local -r pattern='^v[0-9]+\.[0-9]+\.[0-9]+([-+][^[:space:]]+)?$'
+    local output program version
+    output="$(command "$1" --version 2> /dev/null)" || return 1
+    IFS=' ' read -r program version _ <<< "${output}"
+    [[ "${program}" == "NVIM" && "${version}" =~ ${pattern} ]] || return 1
+    printf '%s\n' "${version}"
+}
+
+# _neovim_version_is_modern <version>
+#
+# Checks for Neovim 0.12.0 or later, including newer major versions.
+function _neovim_version_is_modern() {
+    local -r pattern='^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[^+]+)?(\+.*)?$'
+    [[ "$1" =~ ${pattern} ]] || return 1
+    local -r major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}"
+    (( 10#${major} > 0 || 10#${minor} > 12 )) && return 0
+    (( 10#${minor} == 12 )) && { (( 10#${patch} > 0 )) || [ -z "${BASH_REMATCH[4]}" ]; }
+}
+
+# _extract_neovim_archive <archive> <directory>
+#
+# Extracts an upstream tarball or a Windows ZIP with host tools.
+function _extract_neovim_archive() {
+    local -r archive="$1" destination="$2"
+    if [[ "${archive}" == *.tar.gz ]] && has_command "tar"; then
+        _bootstrap_exec tar -xzf "${archive}" -C "${destination}"
+    elif [[ "${archive}" == *.zip ]] && has_command "unzip"; then
+        _bootstrap_exec unzip -q "${archive}" -d "${destination}"
+    elif [[ "${archive}" == *.zip ]] && has_command "powershell.exe" && has_command "cygpath"; then
+        local native_archive native_destination
+        native_archive="$(cygpath -w "${archive}")" || return 1
+        native_destination="$(cygpath -w "${destination}")" || return 1
+        ADAPTIVE_NVIM_ARCHIVE="${native_archive}" ADAPTIVE_NVIM_DESTINATION="${native_destination}" \
+            _bootstrap_exec powershell.exe -NoProfile -NonInteractive -Command \
+            'Expand-Archive -LiteralPath $env:ADAPTIVE_NVIM_ARCHIVE -DestinationPath $env:ADAPTIVE_NVIM_DESTINATION -ErrorAction Stop'
+    else
+        logc "    - could not find an extractor for the Neovim archive"
+        return 1
+    fi
+}
+
+# _install_neovim_distribution <source>
+#
+# Stages an upstream GitHub release or a native Nix build. It makes the
+# new version active only after its own binary runs and meets the minimum.
+function _install_neovim_distribution() (
+    local -r source="$1" root="$(adaptive_editor_install_dir)/neovim"
+    local stage bundle binary archive version
+    local committed=0
+    _bootstrap_exec mkdir -p "${root}" || return 1
+    stage="$(mktemp -d "${root}/release.XXXXXX")" || return 1
+    trap '[ "${committed}" -eq 1 ] || rm -rf -- "${stage}"' EXIT
+
+    if [ "${source}" = "nix" ]; then
+        bundle=nvim
+        binary=nvim
+        _bootstrap_exec nix --extra-experimental-features "nix-command flakes" build \
+            nixpkgs#neovim --out-link "${stage}/${bundle}" < /dev/null || return 1
+    else
+        local arch extension
+        case "$(uname -m)" in
+            arm64|aarch64) arch=arm64 ;;
+            x86_64|amd64) arch=x86_64 ;;
+            *) logc "    - no upstream Neovim archive for $(uname -m)"; return 1 ;;
+        esac
+
+        binary=nvim
+        extension=tar.gz
+        if is_windows; then
+            bundle=nvim-win64
+            [[ "${arch}" != arm64 && "${PROCESSOR_ARCHITECTURE:-}" != ARM64 ]] || bundle=nvim-win-arm64
+            binary=nvim.exe
+            extension=zip
+        elif is_mac; then
+            bundle="nvim-macos-${arch}"
+        else
+            bundle="nvim-linux-${arch}"
+        fi
+
+        archive="${stage}/${bundle}.${extension}"
+        _bootstrap_exec curl --proto '=https' --tlsv1.2 -fsSL -o "${archive}" \
+            "https://github.com/${source}/releases/latest/download/${bundle}.${extension}" || return 1
+        _extract_neovim_archive "${archive}" "${stage}" || return 1
+        rm -f -- "${archive}"
+    fi
+
+    version="$(neovim_version "${stage}/${bundle}/bin/${binary}")" &&
+        _neovim_version_is_modern "${version}" || return 1
+    printf '%s\n' "${stage##*/}/${bundle}/bin" > "${stage}/active" || return 1
+    _bootstrap_exec mv -f "${stage}/active" "${root}/active" || return 1
+    committed=1
+)
+
+# install_modern_neovim
+#
+# Installs the latest stable upstream archive when possible. Uses native
+# packages on NixOS and as a fallback on Alpine, and verifies PATH.
+function install_modern_neovim() {
+    if is_nixos; then
+        has_command "nix" && _install_neovim_distribution nix || return 1
+    elif { has_command "curl" || install_core_util curl; } && _install_neovim_distribution neovim/neovim; then
+        :
+    elif is_alpine && has_command "apk"; then
+        pm_install apk neovim < /dev/null || return 1
+    elif is_linux && has_command "curl"; then
+        logc "    - trying the Neovim build for older Linux libraries"
+        _install_neovim_distribution neovim/neovim-releases || return 1
+    else
+        return 1
+    fi
+
+    _bootstrap_refresh_path
+    local version
+    version="$(neovim_version nvim)" && _neovim_version_is_modern "${version}" || return 1
+    logc "    - Neovim {{BOLD}}${version}{{RESET}} is on PATH"
+}
+
+# tree_hugger_present
+#
+# Checks for the tree-hugger executable by its help text.
+function tree_hugger_present() {
+    has_command "hug" || return 1
+    local help
+    help="$(command hug --help 2> /dev/null)" || return 1
+    [[ "${help}" == *"Tree Hugger diagnostics and symbol tooling"* ]]
+}
+
+# install_tree_hugger
+#
+# Builds the tagged tree-hugger CLI release from the upstream Git repository.
+function install_tree_hugger() {
+    if ! has_command "cargo"; then
+        logc "    - installing tree-hugger requires {{BOLD}}cargo{{RESET}} from the Rust step"
+        return 1
+    fi
+    logc "    - installing {{BOLD}}{{BLUE}}tree-hugger{{RESET}}"
+    _bootstrap_exec cargo install --locked --root "$(adaptive_editor_install_dir)/tree-hugger" \
+        --git https://github.com/yankeeinlondon/rusty-biscuit --tag tree-hugger-cli-v0.1.0 \
+        tree-hugger-cli < /dev/null || return 1
+    use_adaptive_editor_paths
+    tree_hugger_present
 }
 
 # ---------------------------------------------------------------------------
@@ -1175,17 +1338,19 @@ function _starship_identity_format() {
         }'
 }
 
-# _starship_identity_colors <username_render> <hostname_render>
+# _starship_identity_styles <username_render> <hostname_render>
 #
-# Checks the rendered foreground colors, including palette and RGB colors.
-# SGR attributes such as bold and dim do not change the foreground color.
-function _starship_identity_colors() {
+# Reports the styling and foreground colors of a rendered user@host pair.
+function _starship_identity_styles() {
     printf '%s\n' "$1" "$2" | awk -v esc="$(printf '\033')" '
-        function update_color(sgr,    n, parts, i, code) {
+        function update_style(sgr,    n, parts, i, code) {
             n = split(sgr, parts, ";")
             for (i = 1; i <= n; i++) {
                 code = parts[i] + 0
                 if (code == 0 || code == 39) foreground = ""
+                if (code == 0 || code == 22) bold = dim = 0
+                if (code == 1) bold = 1
+                if (code == 2) dim = 1
                 if (code >= 30 && code <= 37) foreground = "indexed:" (code - 30)
                 if (code >= 90 && code <= 97) foreground = "indexed:" (code - 90 + 8)
                 if (code == 38 || code == 48 || code == 58) {
@@ -1199,14 +1364,23 @@ function _starship_identity_colors() {
                 }
             }
         }
+        function style_color(color,    rgb) {
+            if (color ~ /^indexed:/) return "fg:" substr(color, 9)
+            if (color ~ /^rgb:/) {
+                split(substr(color, 5), rgb, ";")
+                return sprintf("#%02x%02x%02x", rgb[1], rgb[2], rgb[3])
+            }
+            return ""
+        }
         {
             foreground = ""
+            bold = dim = 0
             rest = $0
             while (length(rest)) {
                 if (match(rest, "^" esc "\\[[0-9;]*m")) {
-                    update_color(substr(rest, 3, RLENGTH - 3))
-                    # update_color uses split, which leaves RLENGTH alone.
-                    rest = substr(rest, RLENGTH + 1)
+                    sgr_length = RLENGTH
+                    update_style(substr(rest, 3, sgr_length - 3))
+                    rest = substr(rest, sgr_length + 1)
                     continue
                 }
                 char = substr(rest, 1, 1)
@@ -1214,29 +1388,37 @@ function _starship_identity_colors() {
                 if (NR == 1) {
                     user_color = foreground
                     user_end = char
+                    if (!bold || dim) user_needs_style = 1
                 } else {
                     if (!at) {
                         if (char != "@") exit 1
                         host_color = foreground
                         at = 1
+                        if (bold || !dim) host_needs_style = 1
                     } else {
                         if (char ~ /[[:space:]]/) break
                         if (foreground != host_color) exit 1
                         host = 1
+                        if (!bold || dim) host_needs_style = 1
                     }
                 }
             }
         }
         END {
             if (NR != 2 || user_end == "" || user_end ~ /[[:space:]]/ || !host || user_color == host_color) exit 1
+            if (user_needs_style || host_needs_style) {
+                printf "restyle|%d|%s|%s\n", user_needs_style, style_color(user_color), style_color(host_color)
+            } else {
+                print "styled"
+            }
         }'
 }
 
-# _starship_identity_is_configured <config> <effective_module_config>
+# _starship_identity_style <config> <effective_module_config>
 #
 # Checks that both modules are enabled in local and SSH shells and that
 # their output joins at the @ sign with two distinct foreground colors.
-function _starship_identity_is_configured() (
+function _starship_identity_style() (
     local -r config="$1" modules="$2"
     printf '%s\n' "${modules}" | awk '
         /^\[/ { section = $0 }
@@ -1252,16 +1434,43 @@ function _starship_identity_is_configured() (
     local username hostname
     username="$(command starship module username)" || return 1
     hostname="$(command starship module hostname)" || return 1
-    _starship_identity_colors "${username}" "${hostname}"
+    _starship_identity_styles "${username}" "${hostname}"
 )
 
-# _write_starship_identity <config> <new_format> <new_right_format> <hostname_format>
+# _starship_module_option <effective_module_config> <module> <key>
+#
+# Reads a style or single-line format from Starship's computed TOML.
+function _starship_module_option() {
+    printf '%s\n' "$1" | awk -v section="[$2]" -v key="$3" '
+        /^\[/ { in_module = ($0 == section) }
+        in_module && index($0, key " = \"") == 1 {
+            sub(/^[^=]+ = "/, "")
+            sub(/"$/, "")
+            print
+            exit
+        }'
+}
+
+# _starship_base_style <style>
+#
+# Keeps the color and other style options while dropping intensity.
+function _starship_base_style() {
+    printf '%s\n' "$1" | awk '
+        { for (i = 1; i <= NF; i++) {
+            token = tolower($i)
+            if (token == "none") exit
+            if (token != "bold" && token != "dimmed") style = style (style == "" ? "" : " ") $i
+        }}
+        END { if (token != "none") print style }'
+}
+
+# _write_starship_identity <config> <new_format> <new_right_format>
 #
 # Edits a staged copy using Starship's TOML editor, then commits it once
 # every change succeeds. Resolve symlinks so a linked dotfile stays linked.
 function _write_starship_identity() (
     local config="$1"
-    local -r layout="$2" right_layout="$3" hostname_format="$4"
+    local -r layout="$2" right_layout="$3"
     local staged original
     if [ -L "${config}" ]; then
         config="$(realpath "${config}")" || return 1
@@ -1278,20 +1487,9 @@ function _write_starship_identity() (
     export STARSHIP_CONFIG="${staged}"
     local key value
     while IFS='|' read -r key value; do
-        _bootstrap_exec starship config "${key}" "${value}" || return 1
-    done <<'EOF'
-username.show_always|true
-username.disabled|false
-username.detect_env_vars|[]
-username.format|[$user]($style)
-username.style_user|bold yellow
-username.style_root|bold red
-hostname.ssh_only|false
-hostname.disabled|false
-hostname.detect_env_vars|[]
-hostname.style|bold dimmed green
-EOF
-    _bootstrap_exec starship config hostname.format "${hostname_format}" || return 1
+        [ -n "${key}" ] || continue
+        _bootstrap_exec starship config "${key}" "${value}" < /dev/null || return 1
+    done
     if [ -n "${layout}" ]; then
         _bootstrap_exec starship config format "${layout}" || return 1
     fi
@@ -1307,13 +1505,23 @@ EOF
 
 # configure_starship_prompt
 #
-# Offers the two-color username@hostname prompt when Starship is installed
-# and its current configuration does not already show it.
+# Offers the two-color username@hostname prompt with bold names and a dimmed
+# separator, preserving the colors of an existing two-color prompt.
 function configure_starship_prompt() {
     has_command "starship" || return 0
     local config layout right_layout modules
     local updated_layout="" updated_right="" mode=""
-    local hostname_format='[@$hostname]($style) in '
+    local -r hostname_format='[@](dimmed $style)[$hostname](bold $style)'
+    local hostname_style=green hostname_suffix=' in '
+    local identity_updates='username.show_always|true
+username.disabled|false
+username.detect_env_vars|[]
+username.format|[$user]($style)
+username.style_user|bold yellow
+username.style_root|bold red
+hostname.ssh_only|false
+hostname.disabled|false
+hostname.detect_env_vars|[]'
     config="$(starship_config_path)"
 
     if [ -f "${config}" ]; then
@@ -1333,11 +1541,6 @@ function configure_starship_prompt() {
             updated_right=""
         fi
         updated_layout="$(_starship_identity_format "${layout}" "${mode}")" || return 1
-        if [[ "${layout}" == "${updated_layout}" && -z "${updated_right}" ]] &&
-            _starship_identity_is_configured "${config}" "${modules}"; then
-            logc "    - the Starship prompt already shows {{BOLD}}username@hostname{{RESET}} in two colors"
-            return 0
-        fi
         if [[ "${layout}" == "${updated_layout}" ]]; then
             updated_layout=""
         fi
@@ -1346,16 +1549,56 @@ function configure_starship_prompt() {
             section == "[directory]" && /^format = " / { found = 1 }
             END { exit !found }
         '; then
-            hostname_format='[@$hostname]($style)'
+            hostname_suffix=""
+        fi
+
+        local styles
+        if [[ -z "${updated_layout}" && -z "${updated_right}" ]] &&
+            styles="$(_starship_identity_style "${config}" "${modules}")"; then
+            if [[ "${styles}" == styled ]]; then
+                logc "    - the Starship prompt already shows two colors with bold names and a dimmed @"
+                return 0
+            fi
+
+            local user_needs_style user_color old_hostname_format
+            IFS='|' read -r _ user_needs_style user_color hostname_style <<< "${styles}"
+            old_hostname_format="$(_starship_module_option "${modules}" hostname format)"
+            local -r hostname_suffix_pattern='\]\([^)]*\)([^[]*)$'
+            if [[ "${old_hostname_format}" =~ ${hostname_suffix_pattern} ]]; then
+                hostname_suffix="${BASH_REMATCH[1]}"
+            fi
+            case "${old_hostname_format}" in
+                '[@$hostname]($style)'*|"${hostname_format}"*)
+                    hostname_style="$(_starship_base_style "$(_starship_module_option "${modules}" hostname style)")"
+                    ;;
+            esac
+
+            identity_updates=""
+            if [ "${user_needs_style}" -eq 1 ]; then
+                if [[ "$(_starship_module_option "${modules}" username format)" == '[$user]($style)' ]]; then
+                    local user_style root_style
+                    user_style="$(_starship_base_style "$(_starship_module_option "${modules}" username style_user)")"
+                    root_style="$(_starship_base_style "$(_starship_module_option "${modules}" username style_root)")"
+                    identity_updates="username.style_user|bold${user_style:+ ${user_style}}
+username.style_root|bold${root_style:+ ${root_style}}"
+                else
+                    identity_updates="username.format|[\$user](bold${user_color:+ ${user_color}})"
+                fi
+            fi
         fi
     fi
 
-    if ! confirm "Show username@hostname in two colors in the Starship prompt?" n; then
+    if ! confirm "Show username@hostname in two colors, with bold names and a dimmed @?" n; then
         logc "    - kept the current Starship prompt"
         return 0
     fi
-    if _write_starship_identity "${config}" "${updated_layout}" "${updated_right}" "${hostname_format}"; then
-        logc "    - configured the Starship prompt to show {{BOLD}}username@hostname{{RESET}} in two colors"
+    if _write_starship_identity "${config}" "${updated_layout}" "${updated_right}" <<EOF
+${identity_updates}
+hostname.style|${hostname_style}
+hostname.format|${hostname_format}${hostname_suffix}
+EOF
+    then
+        logc "    - configured the Starship prompt with two colors, bold names, and a dimmed @"
     else
         logc "    - {{RED}}could not configure the Starship prompt{{RESET}}"
         return 1
@@ -1927,6 +2170,7 @@ function bootstrap_step_rust() {
     local question="Install Rust (rustup) and cargo-binstall?"
     if has_command "cargo"; then
         logc "    - {{BOLD}}Rust{{RESET}} is installed but {{BOLD}}cargo-binstall{{RESET}} is not"
+        logc "    - installing cargo-binstall also updates stable Rust and Cargo"
         question="Install cargo-binstall?"
     fi
 
@@ -1950,12 +2194,63 @@ function bootstrap_step_rust() {
     retry_core_utils_with_cargo
 }
 
+# bootstrap_step_neovim
+#
+# Step 8: offers a current Neovim and its tree-hugger companion.
+function bootstrap_step_neovim() {
+    logc "\n{{BOLD}}8. Neovim{{RESET}}"
+    local version="" question needs_nvim=0 needs_hug=0
+    if ! has_command "nvim"; then
+        logc "    - {{BOLD}}Neovim{{RESET}} is missing"
+        needs_nvim=1
+    elif ! version="$(neovim_version nvim)"; then
+        logc "    - {{YELLOW}}could not determine the current Neovim version{{RESET}}"
+        needs_nvim=1
+    elif _neovim_version_is_modern "${version}"; then
+        logc "    - Neovim {{BOLD}}${version}{{RESET}} is already installed"
+    else
+        logc "    - {{YELLOW}}Neovim ${version} is older than v0.12.0{{RESET}}"
+        needs_nvim=1
+    fi
+
+    if tree_hugger_present; then
+        logc "    - {{BOLD}}tree-hugger (hug){{RESET}} is already installed"
+    else
+        logc "    - {{BOLD}}tree-hugger (hug){{RESET}} is missing"
+        needs_hug=1
+    fi
+
+    case "${needs_nvim}${needs_hug}" in
+        00) return 0 ;;
+        01) question="Install tree-hugger (hug) for Neovim?" ;;
+        10) question="Install the latest stable Neovim?" ;;
+        11) question="Install the latest stable Neovim and tree-hugger (hug)?" ;;
+    esac
+    confirm "${question}" || return 0
+
+    if [ "${needs_nvim}" -eq 1 ]; then
+        if install_modern_neovim; then
+            BOOTSTRAP_INSTALLED+=("Neovim")
+        else
+            logc "    - could not activate Neovim v0.12.0 or later"
+            BOOTSTRAP_FAILED+=("Neovim")
+        fi
+    fi
+    if [ "${needs_hug}" -eq 1 ]; then
+        if install_tree_hugger; then
+            BOOTSTRAP_INSTALLED+=("tree-hugger")
+        else
+            BOOTSTRAP_FAILED+=("tree-hugger")
+        fi
+    fi
+}
+
 # bootstrap_step_ai_agents
 #
-# Step 8: offers to install the missing AI agent CLIs. Skipped when
+# Step 9: offers to install the missing AI agent CLIs. Skipped when
 # `curl` is not installed.
 function bootstrap_step_ai_agents() {
-    logc "\n{{BOLD}}8. AI agents{{RESET}}"
+    logc "\n{{BOLD}}9. AI agents{{RESET}}"
 
     if ! has_command "curl"; then
         logc "    - {{DIM}}skipped: the agent installers need {{BOLD}}curl{{RESET}}{{DIM}}, which is not installed{{RESET}}"
@@ -1983,8 +2278,8 @@ function bootstrap_step_ai_agents() {
 # adaptive_bootstrap_run [running_bash_version]
 #
 # Runs the interactive first-run setup for Starship, the login shell,
-# build tools, core utilities, uv, JavaScript, Rust and AI agents. Returns
-# non-zero when a requested step fails.
+# build tools, core utilities, uv, JavaScript, Rust, Neovim, tree-hugger and
+# AI agents. Returns non-zero when a requested step fails.
 function adaptive_bootstrap_run() {
     local where
     where="$(os)"
@@ -2006,6 +2301,7 @@ function adaptive_bootstrap_run() {
     bootstrap_step_uv
     bootstrap_step_javascript
     bootstrap_step_rust
+    bootstrap_step_neovim
     bootstrap_step_ai_agents
 
     if [ "${#BOOTSTRAP_INSTALLED[@]}" -gt 0 ] || [ "${#BOOTSTRAP_FAILED[@]}" -gt 0 ] || [ "${#BOOTSTRAP_TODO[@]}" -gt 0 ]; then
