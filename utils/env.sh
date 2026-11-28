@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # Source guard - prevents re-execution when sourced multiple times
-[[ -n "${__ENV_SH_LOADED:-}" ]] && declare -f "append_to_path" > /dev/null && return
+[[ -n "${__ENV_SH_LOADED:-}" ]] && declare -f "append_to_path" "windows_node_bin_dir" > /dev/null && return
 __ENV_SH_LOADED=1
 
 # append_to_path <path>
@@ -33,11 +33,35 @@ function has_path() {
     fi
 }
 
+# bun_bin_dir
+#
+# Prints the directory used by Bun's standalone installer.
+function bun_bin_dir() {
+    local bun_home="${BUN_INSTALL:-${HOME}/.bun}"
+    if has_command "cygpath" && is_windows; then
+        bun_home="$(cygpath -u "${BUN_INSTALL:-${USERPROFILE:-${HOME}}/.bun}")" || return 1
+    fi
+    printf '%s/bin\n' "${bun_home}"
+}
+
+# windows_node_bin_dir
+#
+# Prints the default Node.js MSI install directory for Git Bash.
+function windows_node_bin_dir() {
+    local -r program_files="${ProgramW6432:-${PROGRAMW6432:-${ProgramFiles:-${PROGRAMFILES:-}}}}"
+    if [ -n "${program_files}" ] && is_windows && has_command "cygpath"; then
+        cygpath -u "${program_files}/nodejs"
+    fi
+}
+
 # CLI invocation handler - allows running script directly with a function name
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     # Set up paths for sourcing dependencies
-    UTILS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    UTILS="$(builtin cd "$(dirname "${BASH_SOURCE[0]}")" > /dev/null && builtin pwd)"
     ROOT="${UTILS%"/utils"}"
+
+    # shellcheck source="./detection.sh"
+    source "${UTILS}/detection.sh"
 
     cmd="${1:-}"
     shift 2>/dev/null || true

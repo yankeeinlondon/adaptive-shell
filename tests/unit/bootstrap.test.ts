@@ -761,6 +761,197 @@ echo "INSTALLED: \${BOOTSTRAP_INSTALLED[*]}"`
     })
   })
 
+  describe('uv', () => {
+    const runUvStep = `
+bootstrap_step_starship() { :; }
+bootstrap_step_shell() { :; }
+bootstrap_step_core_utils() { :; }
+bootstrap_step_javascript() { :; }
+bootstrap_step_rust() { :; }
+bootstrap_step_ai_agents() { :; }
+adaptive_bootstrap_run`
+
+    it('skips the offer when uv is already installed', () => {
+      const result = runBootstrap({
+        commands: ['uv'],
+        script: `confirm() { echo "ASKED: $1"; return 0; }; ${runUvStep}`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.stdout).not.toContain('ASKED')
+      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('uv is already installed')
+      expect(result.calls).toEqual([])
+    })
+
+    it('offers to install missing uv and respects a decline', () => {
+      const result = runBootstrap({
+        script: `confirm() { echo "ASKED: $1"; return 1; }; ${runUvStep}`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain('ASKED: Install uv?')
+      expect(result.calls).toEqual([])
+    })
+
+    it.each([
+      { host: 'linux', commands: ['curl'], installer: 'sh', call: 'https://astral.sh/uv/install.sh' },
+      { host: 'mac', commands: ['curl'], installer: 'sh', call: 'https://astral.sh/uv/install.sh' },
+      { host: 'windows', commands: ['powershell.exe'], installer: 'powershell.exe', call: 'https://astral.sh/uv/install.ps1' },
+      { host: 'nixos', commands: ['nix'], installer: 'env', call: 'nixpkgs#uv' }
+    ] as const)('reports installed uv on $host once it is found on PATH', ({ host, commands, installer, call }) => {
+      const result = runBootstrap({
+        host,
+        commands: [...commands],
+        script: `
+confirm() { return 0; }
+cygpath() {
+  [[ "$1" == -w && "$2" == "\${HOME}/.local/bin" ]] || return 1
+  printf '%s\\n' 'C:/Users/test/.local/bin'
+}
+eval "recording_$(declare -f _bootstrap_exec)"
+_bootstrap_exec() {
+  recording__bootstrap_exec "$@" || return
+  if [[ "$1" == "${installer}" ]]; then
+    installed_uv=1
+    printf 'INSTALL_DIR=%s\\n' "\${UV_INSTALL_DIR:-}"
+  fi
+}
+_bootstrap_refresh_path() {
+  if [[ "\${installed_uv:-}" == 1 ]]; then
+    MOCK_COMMANDS="\${MOCK_COMMANDS}uv "
+  fi
+}
+${runUvStep}`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.calls.some(command => command.includes(call))).toBe(true)
+      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: uv')
+      if (host === 'windows') {
+        expect(result.stdout).toContain('INSTALL_DIR=C:/Users/test/.local/bin\n')
+      } else if (host !== 'nixos') {
+        expect(result.stdout).toContain('/.local/bin\n')
+      }
+    })
+
+    it('reports failure when the installer exits successfully but uv is still missing', () => {
+      const result = runBootstrap({
+        commands: ['curl'],
+        script: `confirm() { return 0; }; ${runUvStep}`
+      })
+
+      expect(result.code).toBe(1)
+      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Failed: uv')
+    })
+  })
+
+  describe('JavaScript setup', () => {
+    const runJavaScriptStep = `
+bootstrap_step_starship() { :; }
+bootstrap_step_shell() { :; }
+bootstrap_step_core_utils() { :; }
+bootstrap_step_uv() { :; }
+bootstrap_step_rust() { :; }
+bootstrap_step_ai_agents() { :; }
+adaptive_bootstrap_run`
+
+    const recordInstalls = `
+eval "recording_$(declare -f _bootstrap_exec)"
+_bootstrap_exec() {
+  recording__bootstrap_exec "$@" || return
+  case "$*" in
+    *"apt-get install -y nodejs") MOCK_COMMANDS+="node " ;;
+    *"apt-get install -y npm") MOCK_COMMANDS+="npm " ;;
+    *"apt-get install -y unzip") MOCK_COMMANDS+="unzip " ;;
+    "brew install node"|*"--id OpenJS.NodeJS.LTS "*|*"nixpkgs#nodejs") MOCK_COMMANDS+="node npm " ;;
+    "bash "*adaptive-installer.*|*"https://bun.sh/install.ps1"*|*"nixpkgs#bun") MOCK_COMMANDS+="bun " ;;
+  esac
+}
+`
+
+    it('reports Node.js and npm together and Bun on its own line when installed', () => {
+      const result = runBootstrap({
+        commands: ['node', 'npm', 'bun'],
+        script: `confirm() { echo "ASKED: $1"; return 1; }; ${runJavaScriptStep}`
+      })
+
+      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain(
+        '    - Node.js and npm are already installed\n    - Bun is already installed'
+      )
+      expect(result.stdout).toBe('')
+      expect(result.calls).toEqual([])
+    })
+
+    it('can decline Node.js and npm and still choose Bun', () => {
+      const result = runBootstrap({
+        commands: ['curl', 'apt-get', 'sudo'],
+        script: `${recordInstalls}
+confirm() { echo "ASKED: $1"; [[ "$1" == "Install Bun?" ]]; }
+${runJavaScriptStep}`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.stdout).toBe('ASKED: Install Node.js and npm?\nASKED: Install Bun?\n')
+      expect(result.calls).toContain('sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y unzip')
+      expect(result.calls.some(call => call.endsWith('https://bun.sh/install'))).toBe(true)
+      expect(result.calls.some(call => /install -y (nodejs|npm)$/.test(call))).toBe(false)
+      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: Bun')
+    })
+
+    it('offers just npm when Node.js is already installed', () => {
+      const result = runBootstrap({
+        commands: ['node', 'bun', 'apt-get', 'sudo'],
+        script: `${recordInstalls}
+confirm() { echo "ASKED: $1"; return 0; }
+${runJavaScriptStep}`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.stdout).toBe('ASKED: Install npm?\n')
+      expect(result.calls).toEqual([
+        'sudo apt-get update',
+        'sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y npm'
+      ])
+      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: npm')
+    })
+
+    it('reports a partial installation when the npm package fails on Debian', () => {
+      const result = runBootstrap({
+        commands: ['bun', 'apt-get', 'sudo'],
+        failingCalls: ['apt-get install -y npm'],
+        script: `${recordInstalls}
+confirm() { return 0; }
+${runJavaScriptStep}`
+      })
+
+      expect(result.code).toBe(1)
+      expect(result.calls.slice(1)).toEqual([
+        'sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs',
+        'sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y npm'
+      ])
+      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: Node.js\nFailed: npm')
+    })
+
+    it.each([
+      { host: 'mac', commands: ['brew', 'curl', 'unzip'], nodePackage: 'brew install node', bunInstaller: 'https://bun.sh/install' },
+      { host: 'windows', commands: ['winget', 'powershell.exe'], nodePackage: '--id OpenJS.NodeJS.LTS ', bunInstaller: 'https://bun.sh/install.ps1' },
+      { host: 'nixos', commands: ['nix', 'nix-env'], nodePackage: 'nixpkgs#nodejs', bunInstaller: 'nixpkgs#bun' }
+    ] as const)('installs both choices on $host', ({ host, commands, nodePackage, bunInstaller }) => {
+      const result = runBootstrap({
+        host,
+        commands: [...commands],
+        script: `${recordInstalls}
+confirm() { return 0; }
+${runJavaScriptStep}`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.calls[0]).toContain(nodePackage)
+      expect(result.calls.some(call => call.includes(bunInstaller))).toBe(true)
+      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: Node.js, npm, Bun')
+    })
+  })
+
   describe('install_starship_for_host()', () => {
     it('installs curl through the sudo-aware path before the script-based install', () => {
       const result = runBootstrap({
@@ -795,7 +986,31 @@ install_starship_for_host`,
     })
   })
 
-  describe('configure_starship_prompt()', () => {
+  describe('Starship prompt offer', () => {
+    it('only checks the prompt after a successful installation', () => {
+      const script = `
+confirm() { printf 'ASKED: %s\\n' "$1"; return 0; }
+install_starship_for_host() { echo INSTALL; return "\${INSTALL_STATUS}"; }
+configure_starship_prompt() { echo CONFIGURE; }
+bootstrap_step_starship`
+      const success = runBootstrap({ script, env: { INSTALL_STATUS: '0' } })
+      const failure = runBootstrap({ script, env: { INSTALL_STATUS: '1' } })
+      expect(success.stdout).toBe('ASKED: Install Starship?\nINSTALL\nCONFIGURE\n')
+      expect(failure.stdout).toBe('ASKED: Install Starship?\nINSTALL\n')
+    })
+
+    it('skips configuration if the user declines to install Starship', () => {
+      const result = runBootstrap({
+        script: `
+confirm() { printf 'ASKED: %s\\n' "$1"; return 1; }
+configure_starship_prompt() { echo CONFIGURE; }
+bootstrap_step_starship`
+      })
+      expect(result.stdout).toBe('ASKED: Install Starship?\n')
+    })
+  })
+
+  describe.skipIf(spawnSync('starship', ['--version']).status !== 0)('configure_starship_prompt()', () => {
     let home: string
 
     beforeEach(() => {
@@ -806,63 +1021,139 @@ install_starship_for_host`,
       rmSync(home, { recursive: true, force: true })
     })
 
-    function configure(): { code: number; stderr: string } {
-      const result = spawnSync('bash', ['-c', 'source utils/bootstrap.sh && configure_starship_prompt'], {
+    function configure({ accept = true, custom = '' } = {}) {
+      return spawnSync('bash', ['-c', `
+source utils/bootstrap.sh
+confirm() { echo "ASKED: $*"; return ${accept ? 0 : 1}; }
+configure_starship_prompt`], {
         cwd: REPO_ROOT,
         encoding: 'utf-8',
         env: {
           ...process.env,
           HOME: home,
           XDG_CONFIG_HOME: join(home, '.config'),
-          STARSHIP_CONFIG: '',
+          STARSHIP_CONFIG: custom,
+          STARSHIP_CACHE: home,
           ADAPTIVE_SHELL: REPO_ROOT
         }
       })
-      return { code: result.status ?? -1, stderr: result.stderr }
     }
 
     const configPath = () => join(home, '.config', 'starship.toml')
 
-    it('installs the template when there is no config', () => {
+    function writeConfig(config: string) {
+      mkdirSync(join(home, '.config'), { recursive: true })
+      writeFileSync(configPath(), config)
+    }
+
+    it('installs the template after consent when there is no config', () => {
       const result = configure()
 
-      expect(result.code).toBe(0)
+      expect(result.status).toBe(0)
+      expect(result.stdout).toContain('ASKED: Show username@hostname')
+      expect(result.stderr).toContain('    - configured the Starship prompt')
       expect(readFileSync(configPath(), 'utf-8')).toBe(
         readFileSync(join(REPO_ROOT, 'resources', 'starship.toml'), 'utf-8')
       )
     })
 
-    it('appends only the sections an existing config lacks', () => {
-      mkdirSync(join(home, '.config'), { recursive: true })
+    it('leaves the file byte-for-byte when the user declines', () => {
       const existing = '[hostname]\nssh_only = false\nformat = "@[$hostname](bold yellow)"\n'
-      writeFileSync(configPath(), existing)
+      writeConfig(existing)
 
-      configure()
-      const config = readFileSync(configPath(), 'utf-8')
+      const result = configure({ accept: false })
 
-      expect(config.startsWith(existing)).toBe(true)
-      expect(config.match(/^\[hostname\]/gm)).toHaveLength(1)
-      expect(config).toContain('[username]\nshow_always = true')
-      expect(config).toContain('[container]\ndisabled = true')
+      expect(result.stdout).toContain('ASKED: Show username@hostname')
+      expect(readFileSync(configPath(), 'utf-8')).toBe(existing)
     })
 
-    it('is idempotent', () => {
+    it('updates existing identity modules while preserving other settings and comments', () => {
+      const existing = [
+        '# keep this comment',
+        'format = """',
+        '$hostname$directory',
+        '$character"""',
+        '[directory]',
+        'format = " in [$path]($style) "',
+        '[container]',
+        'disabled = false',
+        '[hostname] # keep this comment too',
+        'ssh_only = true',
+        'format = "@[$hostname](bold yellow)"',
+        '[hostname.aliases]',
+        'workstation = "work"',
+        '[username]',
+        'disabled = true',
+        ''
+      ].join('\n')
+      writeConfig(existing)
+
+      const result = configure()
+      const config = readFileSync(configPath(), 'utf-8')
+
+      expect(result.status).toBe(0)
+      expect(result.stderr).toContain('    - configured the Starship prompt')
+      expect(config).toContain('format = """\n$username$hostname$directory\n$character"""')
+      expect(config).toContain('format = "[@$hostname]($style)"')
+      expect(config).toContain('style = "bold dimmed green"')
+      expect(config).toContain('show_always = true')
+      expect(config).toContain('[directory]\nformat = " in [$path]($style) "')
+      expect(config).toContain('[container]\ndisabled = false')
+      expect(config).toContain('[hostname] # keep this comment too')
+      expect(config).toContain('[hostname.aliases]\nworkstation = "work"')
+    })
+
+    it('recognizes a matching config that uses custom foreground colors', () => {
+      const existing = [
+        'format = "${username}${hostname}$character"',
+        '[username]',
+        'show_always = true',
+        'style_user = "#fe9200"',
+        'style_root = "#fe9200"',
+        'format = "[$user]($style)"',
+        '[hostname]',
+        'ssh_only = false',
+        'format = "[@](#0078ae)[$hostname](#0078ae) "',
+        ''
+      ].join('\n')
+      writeConfig(existing)
+
+      const result = configure()
+
+      expect(result.status).toBe(0)
+      expect(result.stdout).not.toContain('ASKED')
+      expect(result.stderr).toContain('    - the Starship prompt already shows')
+      expect(readFileSync(configPath(), 'utf-8')).toBe(existing)
+    })
+
+    it('reports an already-configured prompt on the next run', () => {
       configure()
       const first = readFileSync(configPath(), 'utf-8')
       const second = configure()
 
-      expect(second.code).toBe(0)
+      expect(second.status).toBe(0)
+      expect(second.stdout).not.toContain('ASKED')
+      expect(second.stderr).toContain('    - the Starship prompt already shows')
       expect(readFileSync(configPath(), 'utf-8')).toBe(first)
-      expect(second.stderr).toContain('left unchanged')
+    })
+
+    it('keeps username and hostname together when the right prompt takes a module out of $all', () => {
+      const template = readFileSync(join(REPO_ROOT, 'resources', 'starship.toml'), 'utf-8')
+      writeConfig('right_format = "$hostname$time"\n' + template)
+
+      const result = configure()
+
+      expect(result.status).toBe(0)
+      expect(result.stdout).toContain('ASKED: Show username@hostname')
+      const config = readFileSync(configPath(), 'utf-8')
+      expect(config).toContain('format = "$username$hostname$all"')
+      expect(config).toContain('right_format = "$time"')
+      expect(configure().stdout).not.toContain('ASKED')
     })
 
     it('honors STARSHIP_CONFIG', () => {
       const custom = join(home, 'custom', 'prompt.toml')
-      const result = spawnSync('bash', ['-c', 'source utils/bootstrap.sh && configure_starship_prompt'], {
-        cwd: REPO_ROOT,
-        encoding: 'utf-8',
-        env: { ...process.env, HOME: home, STARSHIP_CONFIG: custom, ADAPTIVE_SHELL: REPO_ROOT }
-      })
+      const result = configure({ custom })
 
       expect(result.status).toBe(0)
       expect(existsSync(custom)).toBe(true)
@@ -872,10 +1163,10 @@ install_starship_for_host`,
   describe('resources/starship.toml', () => {
     const template = readFileSync(join(REPO_ROOT, 'resources', 'starship.toml'), 'utf-8')
 
-    it('always shows `user@host` with the @host part dimmed', () => {
+    it('always shows `user@host` with @host in green', () => {
       expect(template).toMatch(/\[username\][^[]*show_always = true/)
       expect(template).toMatch(/\[hostname\][^[]*ssh_only = false/)
-      expect(template).toMatch(/\[hostname\][^[]*style = "dimmed"/)
+      expect(template).toMatch(/\[hostname\][^[]*style = "bold dimmed green"/)
       expect(template).toMatch(/\[hostname\][^[]*format = "\[@\$hostname\]\(\$style\) in "/)
     })
 
@@ -1151,8 +1442,8 @@ bootstrap_step_shell "${version}"
 
       expect(result.code).toBe(0)
       expect(result.stderr).toContain(version ? 'running Bash 5.3.0' : 'bootstrap is using Bash')
-      expect(result.stderr).toContain('Bash upgrade skipped')
-      if (version) expect(result.stderr).toContain('Bash 5.3.0 is modern')
+      expect(result.stderr).toContain('    - bash upgrade skipped')
+      if (version) expect(result.stderr).toContain('    - bash upgrade skipped; bash 5.3.0 is modern')
       expect(result.stdout).not.toContain('ASKED')
     })
 
@@ -1306,7 +1597,7 @@ has_function edit_prompt
       const result = runPromptEdit()
       expect(result.status).toBe(0)
       expect(result.stdout).toContain('PROMPT: Enable Ctrl+X Ctrl+E')
-      expect(result.stderr).toContain('6. Prompt editing')
+      expect(result.stderr).toContain('8. Prompt editing')
       expect(result.stderr).toContain('for this and future interactive shells')
       expect(result.stderr).toMatch(/Cmd\+E (shell binding is ready|uses Bash's edit-and-execute binding)/)
       expect(existsSync(join(home, '.adaptive-prompt-edit'))).toBe(true)
@@ -1314,7 +1605,7 @@ has_function edit_prompt
       const next = runPromptEdit({ offer: false })
       expect(next.status).toBe(0)
       expect(next.stdout).toBe('')
-      expect(next.stderr).not.toContain('6. Prompt editing')
+      expect(next.stderr).not.toContain('8. Prompt editing')
     })
 
     it('skips the offer when zoxide is installed', () => {

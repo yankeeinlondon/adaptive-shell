@@ -42,6 +42,10 @@ function paths_for_env() {
         paths+=("/usr/local" "$(has_path "/usr/local/bin")" "/usr/local/bin")
     fi
 
+    if is_mac && dir_exists "/opt/homebrew/bin"; then
+        paths+=("Homebrew" "$(has_path "/opt/homebrew/bin")" "/opt/homebrew/bin")
+    fi
+
     if dir_exists "${HOME}/.cargo/bin"; then
         paths+=("Cargo" "$(has_path "${HOME}/.cargo/bin")" "${HOME}/.cargo/bin")
     fi
@@ -56,8 +60,17 @@ function paths_for_env() {
     fi
 
 
-    if dir_exists "${HOME}/.bun/bin"; then
-        paths+=("Bun" "$(has_path "${HOME}/.bun/bin")" "${HOME}/.bun/bin")
+    local bun_dir node_dir
+    if bun_dir="$(bun_bin_dir)" && [ -d "${bun_dir}" ]; then
+        paths+=("Bun" "$(has_path "${bun_dir}")" "${bun_dir}")
+    fi
+
+    if node_dir="$(windows_node_bin_dir)" && [ -d "${node_dir}" ]; then
+        paths+=("Node.js" "$(has_path "${node_dir}")" "${node_dir}")
+    fi
+
+    if dir_exists "${HOME}/.nix-profile/bin"; then
+        paths+=("Nix" "$(has_path "${HOME}/.nix-profile/bin")" "${HOME}/.nix-profile/bin")
     fi
 
     if dir_exists "${HOME}/.opencode/bin"; then

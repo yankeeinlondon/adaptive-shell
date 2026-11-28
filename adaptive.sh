@@ -106,17 +106,17 @@ function _adaptive_prompt_edit() {
         return
     fi
 
-    logc "\n{{BOLD}}6. Prompt editing{{RESET}}"
+    logc "\n{{BOLD}}8. Prompt editing{{RESET}}"
     if [[ "$-" != *i* ]]; then
-        logc "- skipped because prompt editing requires an interactive shell"
+        logc "    - skipped because prompt editing requires an interactive shell"
         return 0
     fi
     if has_function edit_prompt; then
-        logc "- {{BOLD}}edit_prompt{{RESET}} is already loaded"
+        logc "    - {{BOLD}}edit_prompt{{RESET}} is already loaded"
         return 0
     fi
     if has_command zoxide; then
-        logc "- skipped the prompt editing offer because {{BOLD}}zoxide{{RESET}} is installed"
+        logc "    - skipped the prompt editing offer because {{BOLD}}zoxide{{RESET}} is installed"
         return 0
     fi
 
@@ -127,20 +127,20 @@ function _adaptive_prompt_edit() {
         fi
         source "${ADAPTIVE_SHELL}/utils/interactive.sh" || return
         if ! confirm "${question}" n; then
-            logc "- prompt editing is disabled"
+            logc "    - prompt editing is disabled"
             return 0
         fi
     fi
 
     if ! source "${ADAPTIVE_SHELL}/utils/prompt-edit.sh"; then
-        logc "- {{RED}}could not enable prompt editing{{RESET}}"
+        logc "    - {{RED}}could not enable prompt editing{{RESET}}"
         return 1
     fi
     if ! touch "${preference}"; then
-        logc "- enabled prompt editing for this shell. Could not save the preference"
+        logc "    - enabled prompt editing for this shell. Could not save the preference"
         return 1
     fi
-    logc "- enabled {{BOLD}}Ctrl+X, then Ctrl+E{{RESET}} for this and future interactive shells"
+    logc "    - enabled {{BOLD}}Ctrl+X, then Ctrl+E{{RESET}} for this and future interactive shells"
 }
 
 # _adaptive_report_cmd_e
@@ -149,36 +149,37 @@ function _adaptive_prompt_edit() {
 function _adaptive_report_cmd_e() {
     local binding
     if [[ "$-" != *i* ]]; then
-        logc "- Cmd+E requires an interactive shell"
+        logc "    - Cmd+E requires an interactive shell"
         return 0
     elif [[ -n "${ZSH_VERSION:-}" ]]; then
         binding="$(bindkey '^X^E' 2> /dev/null)" || binding=""
         case "${binding}" in
             *" edit_prompt"|*" edit-command-line")
-                logc "- Cmd+E shell binding is ready. The terminal must send Ctrl+X, then Ctrl+E"
+                logc "    - Cmd+E shell binding is ready. The terminal must send Ctrl+X, then Ctrl+E"
                 return 0
                 ;;
         esac
     elif [[ -n "${BASH_VERSION:-}" ]]; then
         binding="$(bind -X 2> /dev/null)" || binding=""
         if [[ "${binding}" == *'"\C-x\C-e" "edit_prompt"'* ]]; then
-            logc "- Cmd+E shell binding is ready. The terminal must send Ctrl+X, then Ctrl+E"
+            logc "    - Cmd+E shell binding is ready. The terminal must send Ctrl+X, then Ctrl+E"
             return 0
         fi
         binding="$(bind -q edit-and-execute-command 2> /dev/null)" || binding=""
         if [[ "${binding}" == *'"\C-x\C-e"'* ]]; then
-            logc "- Cmd+E uses Bash's edit-and-execute binding when the terminal sends Ctrl+X, then Ctrl+E"
+            logc "    - Cmd+E uses Bash's edit-and-execute binding when the terminal sends Ctrl+X, then Ctrl+E"
             return 0
         fi
     fi
-    logc "- Cmd+E needs a command-line editor bound to Ctrl+X, then Ctrl+E in this shell"
+    logc "    - Cmd+E needs a command-line editor bound to Ctrl+X, then Ctrl+E in this shell"
 }
 
 # adaptive_bootstrap [--first-run]
 #
 # Runs the host setup from utils/bootstrap.sh: asks, in turn, whether to
 # install Starship, switch a bash login shell to zsh or upgrade Bash 3, the core
-# utilities, Rust and the AI agent CLIs, and enable prompt editing.
+# utilities, uv, Node.js and npm, Bun, Rust and the AI agent CLIs, and enable
+# prompt editing.
 #
 # With `--first-run` (how adaptive_setup calls it) it runs at most once
 # per host -- `~/.adaptive-initialized` records that it has run. Called
@@ -225,7 +226,7 @@ function adaptive_bootstrap() {
         append_to_path
     fi
     local tool
-    for tool in starship cargo rustup; do
+    for tool in starship uv cargo rustup; do
         if has_command "${tool}"; then
             unset -f "${tool}" 2> /dev/null || true
         fi

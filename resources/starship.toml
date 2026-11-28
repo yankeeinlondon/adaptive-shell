@@ -9,12 +9,13 @@
 [username]
 show_always = true
 format = "[$user]($style)"
+style_user = "bold yellow"
+style_root = "bold red"
 
-# `@host` -- always shown, dimmed so it reads as a qualifier of the user
-# rather than a second, equally loud name.
+# `@host` -- always shown together in green.
 [hostname]
 ssh_only = false
-style = "dimmed"
+style = "bold dimmed green"
 format = "[@$hostname]($style) in "
 
 # The container module prints `[Systemd]` on the second line of the

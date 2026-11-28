@@ -8,8 +8,10 @@
 #   1. the Starship prompt (and a config showing `user@host`)
 #   2. switching a Bash login shell to zsh or upgrading Bash 3
 #   3. a set of core CLI utilities
-#   4. Rust (via rustup) plus `cargo-binstall`
-#   5. a set of AI agent CLIs (only when `curl` is available)
+#   4. uv (Python package and project manager)
+#   5. Node.js and npm, plus a separate offer for Bun
+#   6. Rust (via rustup) plus `cargo-binstall`
+#   7. a set of AI agent CLIs (only when `curl` is available)
 #
 # Everything here is written for bash 3.2+ and runs in a bash child
 # process -- `adaptive.sh` may be sourced from zsh, but the install logic
@@ -42,6 +44,8 @@ source "${UTILS}/interactive.sh"
 source "${UTILS}/os.sh"
 # shellcheck source="./detection.sh"
 source "${UTILS}/detection.sh"
+# shellcheck source="./env.sh"
+source "${UTILS}/env.sh"
 
 # The core utilities offered by the bootstrap, in install order.
 BOOTSTRAP_CORE_UTILS=(curl git wget fzf gh eza dust build-tools)
@@ -143,7 +147,7 @@ function _bootstrap_privileged() {
     elif has_command "sudo"; then
         _bootstrap_exec sudo "$@"
     else
-        logc "- {{RED}}ERROR:{{RESET}} root access is needed for {{BOLD}}$1{{RESET}} but {{BOLD}}sudo{{RESET}} is not installed"
+        logc "    - {{RED}}ERROR:{{RESET}} root access is needed for {{BOLD}}$1{{RESET}} but {{BOLD}}sudo{{RESET}} is not installed"
         return 1
     fi
 }
@@ -177,7 +181,14 @@ function _bootstrap_refresh_path() {
         fi
     fi
 
-    local dir
+    local dir bun_dir node_dir
+    if bun_dir="$(bun_bin_dir)" && [ -n "${bun_dir}" ]; then
+        dirs+=("${bun_dir}")
+    fi
+    if node_dir="$(windows_node_bin_dir)" && [ -n "${node_dir}" ]; then
+        dirs+=("${node_dir}")
+    fi
+
     for dir in "${dirs[@]}"; do
         if [ -d "${dir}" ]; then
             case ":${PATH}:" in
@@ -446,7 +457,7 @@ function pm_install() {
         scoop) _bootstrap_exec scoop install "${pkg}" ;;
         choco) _bootstrap_exec choco install -y "${pkg}" ;;
         *)
-            logc "- {{RED}}ERROR:{{RESET}} unknown package manager {{BOLD}}${mgr}{{RESET}}"
+            logc "    - {{RED}}ERROR:{{RESET}} unknown package manager {{BOLD}}${mgr}{{RESET}}"
             return 1
             ;;
     esac
@@ -483,7 +494,7 @@ function install_from_spec() {
     if [ -n "${mgr}" ]; then
         while IFS= read -r pkg; do
             [ -n "${pkg}" ] || continue
-            logc "- installing {{BOLD}}{{BLUE}}${label}{{RESET}} {{DIM}}(${mgr}: ${pkg}){{RESET}}"
+            logc "    - installing {{BOLD}}{{BLUE}}${label}{{RESET}} {{DIM}}(${mgr}: ${pkg}){{RESET}}"
             if pm_install "${mgr}" "${pkg}" < /dev/null; then
                 return 0
             fi
@@ -493,7 +504,7 @@ function install_from_spec() {
     while IFS= read -r pkg; do
         [ -n "${pkg}" ] || continue
         if has_command "cargo"; then
-            logc "- installing {{BOLD}}{{BLUE}}${label}{{RESET}} {{DIM}}(cargo: ${pkg}){{RESET}}"
+            logc "    - installing {{BOLD}}{{BLUE}}${label}{{RESET}} {{DIM}}(cargo: ${pkg}){{RESET}}"
             if cargo_install "${pkg}" < /dev/null; then
                 return 0
             fi
@@ -510,7 +521,7 @@ function install_homebrew() {
     if has_command "brew"; then
         return 0
     fi
-    logc "- installing {{BOLD}}{{BLUE}}Homebrew{{RESET}}"
+    logc "    - installing {{BOLD}}{{BLUE}}Homebrew{{RESET}}"
     _run_remote_script "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh" bash || return 1
     local prefix
     for prefix in /opt/homebrew /usr/local; do
@@ -535,14 +546,14 @@ function install_build_tools_for_host() {
     fi
 
     if is_mac; then
-        logc "- requesting the {{BOLD}}{{BLUE}}Xcode Command Line Tools{{RESET}}"
-        logc "  {{DIM}}a macOS dialog will open; finish it, then open a new shell{{RESET}}"
+        logc "    - requesting the {{BOLD}}{{BLUE}}Xcode Command Line Tools{{RESET}}"
+        logc "      {{DIM}}a macOS dialog will open; finish it, then open a new shell{{RESET}}"
         _bootstrap_exec xcode-select --install
         return $?
     fi
 
     if is_windows; then
-        logc "- installing the {{BOLD}}{{BLUE}}MSVC Build Tools{{RESET}} {{DIM}}(a large download){{RESET}}"
+        logc "    - installing the {{BOLD}}{{BLUE}}MSVC Build Tools{{RESET}} {{DIM}}(a large download){{RESET}}"
         _bootstrap_exec winget install --exact --id Microsoft.VisualStudio.2022.BuildTools --silent \
             --accept-source-agreements --accept-package-agreements --disable-interactivity \
             --override "--wait --quiet --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
@@ -551,7 +562,7 @@ function install_build_tools_for_host() {
 
     local mgr
     mgr="$(host_pkg_manager)" || mgr=""
-    logc "- installing {{BOLD}}{{BLUE}}build tools{{RESET}} {{DIM}}(${mgr:-unknown}){{RESET}}"
+    logc "    - installing {{BOLD}}{{BLUE}}build tools{{RESET}} {{DIM}}(${mgr:-unknown}){{RESET}}"
 
     case "${mgr}" in
         apt) pm_install apt build-essential && pm_install apt pkg-config ;;
@@ -573,7 +584,7 @@ function install_build_tools_for_host() {
         zypper) _bootstrap_privileged zypper --non-interactive install -t pattern devel_basis ;;
         nix) nix_install gcc && nix_install gnumake && nix_install pkg-config ;;
         *)
-            logc "- {{RED}}ERROR:{{RESET}} no known way to install build tools on this host"
+            logc "    - {{RED}}ERROR:{{RESET}} no known way to install build tools on this host"
             return 1
             ;;
     esac
@@ -625,7 +636,7 @@ function install_core_utils() {
     fi
 
     if is_mac && ! has_command "brew" && ! has_command "port"; then
-        logc "- the core utilities are installed with {{BOLD}}Homebrew{{RESET}}, which is not installed"
+        logc "    - the core utilities are installed with {{BOLD}}Homebrew{{RESET}}, which is not installed"
         if confirm "Install Homebrew now?"; then
             install_homebrew || BOOTSTRAP_FAILED+=("Homebrew")
         fi
@@ -636,7 +647,7 @@ function install_core_utils() {
         if install_core_util "${tool}"; then
             BOOTSTRAP_INSTALLED+=("$(core_util_label "${tool}")")
         else
-            logc "- {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}$(core_util_label "${tool}"){{RESET}}"
+            logc "    - {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}$(core_util_label "${tool}"){{RESET}}"
             BOOTSTRAP_FAILED+=("$(core_util_label "${tool}")")
         fi
     done
@@ -670,7 +681,7 @@ function retry_core_utils_with_cargo() {
         # shellcheck disable=SC2046 # word-splitting the spec list is intended
         crate="$(spec_packages cargo $(core_util_spec "${tool}") | head -n 1)"
         [ -n "${crate}" ] || continue
-        logc "- retrying {{BOLD}}{{BLUE}}$(core_util_label "${tool}"){{RESET}} with cargo"
+        logc "    - retrying {{BOLD}}{{BLUE}}$(core_util_label "${tool}"){{RESET}} with cargo"
         if cargo_install "${crate}" < /dev/null && core_util_present "${tool}"; then
             BOOTSTRAP_INSTALLED+=("$(core_util_label "${tool}") (cargo)")
             _bootstrap_clear_failure "$(core_util_label "${tool}")"
@@ -693,14 +704,14 @@ function _run_remote_script() {
     shift 2
 
     if ! has_command "curl"; then
-        logc "- {{RED}}ERROR:{{RESET}} {{BOLD}}curl{{RESET}} is needed to download ${url}"
+        logc "    - {{RED}}ERROR:{{RESET}} {{BOLD}}curl{{RESET}} is needed to download ${url}"
         return 1
     fi
 
     local tmp rc
     tmp="$(mktemp "${TMPDIR:-/tmp}/adaptive-installer.XXXXXX")" || return 1
     if ! _bootstrap_exec curl --proto '=https' --tlsv1.2 -fsSL -o "${tmp}" "${url}"; then
-        logc "- {{RED}}ERROR:{{RESET}} failed to download ${url}"
+        logc "    - {{RED}}ERROR:{{RESET}} failed to download ${url}"
         rm -f "${tmp}"
         return 1
     fi
@@ -721,6 +732,71 @@ function _run_powershell_installer() {
     _bootstrap_exec "${ps}" -NoProfile -ExecutionPolicy Bypass -Command "irm ${url} | iex" < /dev/null
 }
 
+# install_uv_for_host
+#
+# Installs uv from nixpkgs on NixOS or into Adaptive's user binary directory
+# with the standalone installer on other hosts.
+function install_uv_for_host() {
+    if is_nixos; then
+        nix_install uv || return 1
+    else
+        local install_dir="${HOME}/.local/bin"
+        if is_windows; then
+            install_dir="$(cygpath -w "${install_dir}")" || return 1
+            UV_INSTALL_DIR="${install_dir}" _run_powershell_installer "https://astral.sh/uv/install.ps1" || return 1
+        else
+            UV_INSTALL_DIR="${install_dir}" _run_remote_script "https://astral.sh/uv/install.sh" sh < /dev/null || return 1
+        fi
+    fi
+
+    _bootstrap_refresh_path
+    has_command "uv"
+}
+
+# install_node_and_npm_for_host
+#
+# Installs Node.js with the host package manager and adds npm separately
+# on systems where the Node.js package does not bundle it.
+function install_node_and_npm_for_host() {
+    local -a bundled=(
+        brew:node nix:nodejs winget:OpenJS.NodeJS.LTS scoop:nodejs-lts choco:nodejs-lts
+    )
+    if ! has_command "node"; then
+        install_from_spec "Node.js" "${bundled[@]}" port:nodejs24 apt:nodejs dnf:nodejs \
+            yum:nodejs pacman:nodejs apk:nodejs zypper:nodejs-default || return 1
+        _bootstrap_refresh_path
+        bundled=()
+    fi
+    if has_command "node" && ! has_command "npm"; then
+        install_from_spec "npm" ${bundled[@]+"${bundled[@]}"} port:npm11 apt:npm dnf:npm \
+            yum:npm pacman:npm apk:npm zypper:npm-default || return 1
+        _bootstrap_refresh_path
+    fi
+    has_command "node" && has_command "npm"
+}
+
+# install_bun_for_host
+#
+# Installs Bun with its standalone installer or from nixpkgs on NixOS.
+function install_bun_for_host() {
+    logc "    - installing {{BOLD}}{{BLUE}}Bun{{RESET}}"
+    if is_nixos; then
+        nix_install bun || return 1
+    elif is_windows; then
+        _run_powershell_installer "https://bun.sh/install.ps1" || return 1
+    else
+        has_command "curl" || install_core_util curl || return 1
+        if ! has_command "unzip"; then
+            install_from_spec "unzip" brew:unzip port:unzip apt:unzip dnf:unzip \
+                yum:unzip pacman:unzip apk:unzip zypper:unzip nix:unzip || return 1
+            _bootstrap_refresh_path
+        fi
+        _run_remote_script "https://bun.sh/install" bash < /dev/null || return 1
+    fi
+    _bootstrap_refresh_path
+    has_command "bun"
+}
+
 # ---------------------------------------------------------------------------
 # Rust
 # ---------------------------------------------------------------------------
@@ -735,7 +811,7 @@ function install_rust_toolchain() {
         return 0
     fi
 
-    logc "- installing {{BOLD}}{{BLUE}}Rust{{RESET}} {{DIM}}(rustup, stable toolchain){{RESET}}"
+    logc "    - installing {{BOLD}}{{BLUE}}Rust{{RESET}} {{DIM}}(rustup, stable toolchain){{RESET}}"
 
     if is_nixos; then
         nix_install rustup || return 1
@@ -770,11 +846,11 @@ function install_cargo_binstall() {
     has_command "cargo" || return 1
 
     if ! build_tools_present && ! is_windows; then
-        logc "- {{DIM}}compiling cargo-binstall needs a C toolchain; installing build tools first{{RESET}}"
+        logc "    - {{DIM}}compiling cargo-binstall needs a C toolchain; installing build tools first{{RESET}}"
         install_build_tools_for_host || return 1
     fi
 
-    logc "- installing {{BOLD}}{{BLUE}}cargo-binstall{{RESET}} {{DIM}}(cargo install --locked cargo-binstall){{RESET}}"
+    logc "    - installing {{BOLD}}{{BLUE}}cargo-binstall{{RESET}} {{DIM}}(cargo install --locked cargo-binstall){{RESET}}"
     _bootstrap_exec cargo install --locked cargo-binstall < /dev/null || return 1
     _bootstrap_refresh_path
     has_command "cargo-binstall"
@@ -875,7 +951,7 @@ function install_ai_agent() {
         return 0
     fi
 
-    logc "- installing {{BOLD}}{{BLUE}}$(ai_agent_label "${agent}"){{RESET}}"
+    logc "    - installing {{BOLD}}{{BLUE}}$(ai_agent_label "${agent}"){{RESET}}"
 
     if is_nixos; then
         local nix_pkg
@@ -887,11 +963,11 @@ function install_ai_agent() {
         # NixOS can only run through nix-ld's loader.
         if ! _nixos_runs_generic_binaries; then
             logc "  {{YELLOW}}$(ai_agent_label "${agent}"){{RESET}} is not in nixpkgs, and its installer ships a generic Linux binary"
-            logc "  that NixOS cannot run without nix-ld. Add {{BOLD}}programs.nix-ld.enable = true;{{RESET}} to"
-            logc "  configuration.nix, run {{BOLD}}nixos-rebuild switch{{RESET}}, then {{BOLD}}{{BLUE}}adaptive_bootstrap{{RESET}}."
+            logc "      that NixOS cannot run without nix-ld. Add {{BOLD}}programs.nix-ld.enable = true;{{RESET}} to"
+            logc "      configuration.nix, run {{BOLD}}nixos-rebuild switch{{RESET}}, then {{BOLD}}{{BLUE}}adaptive_bootstrap{{RESET}}."
             return 1
         fi
-        logc "  {{DIM}}not available from nixpkgs; using the official installer (nix-ld is enabled){{RESET}}"
+        logc "      {{DIM}}not available from nixpkgs; using the official installer (nix-ld is enabled){{RESET}}"
     fi
 
     local rc=0
@@ -944,12 +1020,12 @@ function install_ai_agent() {
             elif is_windows; then
                 _run_powershell_installer "https://pi.dev/install.ps1" || rc=$?
             else
-                logc "  {{DIM}}the Pi installer may offer to start pi when done -- answer {{BOLD}}n{{RESET}}{{DIM}} to continue setup{{RESET}}"
+                logc "      {{DIM}}the Pi installer may offer to start pi when done -- answer {{BOLD}}n{{RESET}}{{DIM}} to continue setup{{RESET}}"
                 _run_remote_script "https://pi.dev/install.sh" sh || rc=$?
             fi
             ;;
         *)
-            logc "- {{RED}}ERROR:{{RESET}} unknown AI agent {{BOLD}}${agent}{{RESET}}"
+            logc "    - {{RED}}ERROR:{{RESET}} unknown AI agent {{BOLD}}${agent}{{RESET}}"
             return 1
             ;;
     esac
@@ -957,7 +1033,7 @@ function install_ai_agent() {
     [ "${rc}" -eq 0 ] || return "${rc}"
     _bootstrap_refresh_path
     if ! has_command "${agent}"; then
-        logc "  {{DIM}}installer finished; {{BOLD}}${agent}{{RESET}}{{DIM}} will be on PATH in a new shell{{RESET}}"
+        logc "      {{DIM}}installer finished; {{BOLD}}${agent}{{RESET}}{{DIM}} will be on PATH in a new shell{{RESET}}"
     fi
     return 0
 }
@@ -980,7 +1056,7 @@ function install_ai_agents() {
         if install_ai_agent "${agent}"; then
             BOOTSTRAP_INSTALLED+=("$(ai_agent_label "${agent}")")
         else
-            logc "- {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}$(ai_agent_label "${agent}"){{RESET}}"
+            logc "    - {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}$(ai_agent_label "${agent}"){{RESET}}"
             BOOTSTRAP_FAILED+=("$(ai_agent_label "${agent}")")
         fi
     done
@@ -1001,58 +1077,238 @@ function starship_config_path() {
     fi
 }
 
-# _toml_section <file> <section>
+# _starship_identity_format <toml_string> [explicit|remove]
 #
-# Prints one `[section]` (header plus body, up to the next header) of a
-# TOML file.
-function _toml_section() {
-    awk -v want="[$2]" '
-        /^\[/ { inside = ($0 == want) }
-        inside { print }
-    ' "$1"
+# Preserves an adjacent $username$hostname pair or a $all that includes both.
+# Otherwise moves those modules to the front of the left prompt. Use
+# "explicit" if the right prompt takes either module out of $all, and
+# "remove" to clear their old positions on the right.
+function _starship_identity_format() {
+    printf '%s\n' "$1" | awk -v mode="${2:-}" '
+        {
+            original = original (NR > 1 ? "\n" : "") $0
+            if (NR > 1) updated = updated "\n"
+            rest = $0
+            while (length(rest)) {
+                if (match(rest, /^\\\\(\\\\|.)/)) {
+                    token = substr(rest, 1, RLENGTH)
+                } else if (match(rest, /^\$(\{[^}]+\}|[[:alnum:]_]+)/)) {
+                    token = substr(rest, 1, RLENGTH)
+                } else {
+                    token = substr(rest, 1, 1)
+                }
+                name = token
+                if (name ~ /^\$\{.*\}$/) name = "$" substr(name, 3, length(name) - 3)
+                if (name == "$all") all = 1
+                if (name == "$username" || name == "$hostname") {
+                    count++
+                    if (previous == "$username" && name == "$hostname") adjacent = 1
+                } else {
+                    updated = updated token
+                }
+                previous = name
+                rest = substr(rest, length(token) + 1)
+            }
+            previous = ""
+        }
+        END {
+            if (mode == "remove") {
+                print updated
+            } else if ((adjacent && count == 2) || (all && !count && mode != "explicit")) {
+                print original
+            } else {
+                # A newline immediately after a TOML multiline opening quote
+                # is trimmed when the prompt format is read.
+                opening = substr(updated, 1, 4) == "\"\"\"\n" ? 4 : 1
+                print substr(updated, 1, opening) "$username$hostname" substr(updated, opening + 1)
+            }
+        }'
 }
+
+# _starship_identity_colors <username_render> <hostname_render>
+#
+# Checks the rendered foreground colors, including palette and RGB colors.
+# SGR attributes such as bold and dim do not change the foreground color.
+function _starship_identity_colors() {
+    printf '%s\n' "$1" "$2" | awk -v esc="$(printf '\033')" '
+        function update_color(sgr,    n, parts, i, code) {
+            n = split(sgr, parts, ";")
+            for (i = 1; i <= n; i++) {
+                code = parts[i] + 0
+                if (code == 0 || code == 39) foreground = ""
+                if (code >= 30 && code <= 37) foreground = "indexed:" (code - 30)
+                if (code >= 90 && code <= 97) foreground = "indexed:" (code - 90 + 8)
+                if (code == 38 || code == 48 || code == 58) {
+                    if (parts[i + 1] == 5) {
+                        if (code == 38) foreground = "indexed:" parts[i + 2]
+                        i += 2
+                    } else if (parts[i + 1] == 2) {
+                        if (code == 38) foreground = "rgb:" parts[i + 2] ";" parts[i + 3] ";" parts[i + 4]
+                        i += 4
+                    }
+                }
+            }
+        }
+        {
+            foreground = ""
+            rest = $0
+            while (length(rest)) {
+                if (match(rest, "^" esc "\\[[0-9;]*m")) {
+                    update_color(substr(rest, 3, RLENGTH - 3))
+                    # update_color uses split, which leaves RLENGTH alone.
+                    rest = substr(rest, RLENGTH + 1)
+                    continue
+                }
+                char = substr(rest, 1, 1)
+                rest = substr(rest, 2)
+                if (NR == 1) {
+                    user_color = foreground
+                    user_end = char
+                } else {
+                    if (!at) {
+                        if (char != "@") exit 1
+                        host_color = foreground
+                        at = 1
+                    } else {
+                        if (char ~ /[[:space:]]/) break
+                        if (foreground != host_color) exit 1
+                        host = 1
+                    }
+                }
+            }
+        }
+        END {
+            if (NR != 2 || user_end == "" || user_end ~ /[[:space:]]/ || !host || user_color == host_color) exit 1
+        }'
+}
+
+# _starship_identity_is_configured <config> <effective_module_config>
+#
+# Checks that both modules are enabled in local and SSH shells and that
+# their output joins at the @ sign with two distinct foreground colors.
+function _starship_identity_is_configured() (
+    local -r config="$1" modules="$2"
+    printf '%s\n' "${modules}" | awk '
+        /^\[/ { section = $0 }
+        section == "[username]" && /^show_always = true$/ { user_always = 1 }
+        section == "[hostname]" && /^ssh_only = false$/ { local_host = 1 }
+        (section == "[username]" || section == "[hostname]") &&
+            (/^disabled = true$/ || /^detect_env_vars = \[[^]]/ || /^detect_env_vars = \[$/) { conditional = 1 }
+        END { exit !(user_always && local_host && !conditional) }
+    ' || return 1
+
+    export STARSHIP_CONFIG="${config}" STARSHIP_SHELL=unknown
+    unset SSH_CLIENT SSH_CONNECTION SSH_TTY NO_COLOR
+    local username hostname
+    username="$(command starship module username)" || return 1
+    hostname="$(command starship module hostname)" || return 1
+    _starship_identity_colors "${username}" "${hostname}"
+)
+
+# _write_starship_identity <config> <new_format> <new_right_format> <hostname_format>
+#
+# Edits a staged copy using Starship's TOML editor, then commits it once
+# every change succeeds. Resolve symlinks so a linked dotfile stays linked.
+function _write_starship_identity() (
+    local config="$1"
+    local -r layout="$2" right_layout="$3" hostname_format="$4"
+    local staged original
+    if [ -L "${config}" ]; then
+        config="$(realpath "${config}")" || return 1
+    fi
+    if [ ! -e "${config}" ]; then
+        mkdir -p "$(dirname "${config}")" && _bootstrap_exec cp -n "${ROOT}/resources/starship.toml" "${config}"
+        return
+    fi
+
+    staged="$(mktemp "${config}.adaptive.XXXXXX")" || return 1
+    trap 'rm -f "${staged}"' EXIT
+    cp -p "${config}" "${staged}" || return 1
+    original="$(cksum < "${staged}")" || return 1
+    export STARSHIP_CONFIG="${staged}"
+    local key value
+    while IFS='|' read -r key value; do
+        _bootstrap_exec starship config "${key}" "${value}" || return 1
+    done <<'EOF'
+username.show_always|true
+username.disabled|false
+username.detect_env_vars|[]
+username.format|[$user]($style)
+username.style_user|bold yellow
+username.style_root|bold red
+hostname.ssh_only|false
+hostname.disabled|false
+hostname.detect_env_vars|[]
+hostname.style|bold dimmed green
+EOF
+    _bootstrap_exec starship config hostname.format "${hostname_format}" || return 1
+    if [ -n "${layout}" ]; then
+        _bootstrap_exec starship config format "${layout}" || return 1
+    fi
+    if [ -n "${right_layout}" ]; then
+        _bootstrap_exec starship config right_format "${right_layout}" || return 1
+    fi
+    if [[ "$(cksum < "${config}")" != "${original}" ]]; then
+        logc "    - the Starship config changed during setup"
+        return 1
+    fi
+    _bootstrap_exec mv -f "${staged}" "${config}"
+)
 
 # configure_starship_prompt
 #
-# Makes the Starship prompt show `user@host` -- with `@host` dimmed -- and
-# hides the container module's `[Systemd]` entry.
-#
-# With no config yet, installs `resources/starship.toml`. An existing
-# config is never rewritten: only the [username], [hostname] and
-# [container] sections it lacks are appended.
+# Offers the two-color username@hostname prompt when Starship is installed
+# and its current configuration does not already show it.
 function configure_starship_prompt() {
-    local -r template="${ROOT}/resources/starship.toml"
-    local config
+    has_command "starship" || return 0
+    local config layout right_layout modules
+    local updated_layout="" updated_right="" mode=""
+    local hostname_format='[@$hostname]($style) in '
     config="$(starship_config_path)"
 
-    if [ ! -f "${template}" ]; then
-        logc "- {{RED}}ERROR:{{RESET}} missing Starship template at ${template}"
-        return 1
+    if [ -f "${config}" ]; then
+        layout="$(STARSHIP_CONFIG="${config}" command starship print-config format | sed -n '/^format = /,$p')" || return 1
+        layout="${layout#format = }"
+        if [ -z "${layout}" ]; then
+            logc "    - {{RED}}could not read the Starship prompt format{{RESET}}"
+            return 1
+        fi
+        right_layout="$(STARSHIP_CONFIG="${config}" command starship print-config right_format | sed -n '/^right_format = /,$p')" || return 1
+        right_layout="${right_layout#right_format = }"
+        modules="$(STARSHIP_CONFIG="${config}" command starship print-config username hostname directory.format)" || return 1
+        updated_right="$(_starship_identity_format "${right_layout}" remove)" || return 1
+        if [[ "${right_layout}" != "${updated_right}" ]]; then
+            mode=explicit
+        else
+            updated_right=""
+        fi
+        updated_layout="$(_starship_identity_format "${layout}" "${mode}")" || return 1
+        if [[ "${layout}" == "${updated_layout}" && -z "${updated_right}" ]] &&
+            _starship_identity_is_configured "${config}" "${modules}"; then
+            logc "    - the Starship prompt already shows {{BOLD}}username@hostname{{RESET}} in two colors"
+            return 0
+        fi
+        if [[ "${layout}" == "${updated_layout}" ]]; then
+            updated_layout=""
+        fi
+        if printf '%s\n' "${modules}" | awk '
+            /^\[/ { section = $0 }
+            section == "[directory]" && /^format = " / { found = 1 }
+            END { exit !found }
+        '; then
+            hostname_format='[@$hostname]($style)'
+        fi
     fi
 
-    if [ ! -f "${config}" ]; then
-        mkdir -p "$(dirname "${config}")" || return 1
-        cp "${template}" "${config}" || return 1
-        logc "- wrote the Starship config to {{BLUE}}${config}{{RESET}}"
+    if ! confirm "Show username@hostname in two colors in the Starship prompt?" n; then
+        logc "    - kept the current Starship prompt"
         return 0
     fi
-
-    local section added=""
-    for section in username hostname container; do
-        if grep -qE "^\[${section}\][[:space:]]*$" "${config}"; then
-            continue
-        fi
-        {
-            printf '\n'
-            _toml_section "${template}" "${section}"
-        } >> "${config}"
-        added="${added} [${section}]"
-    done
-
-    if [ -n "${added}" ]; then
-        logc "- added{{BOLD}}${added}{{RESET}} to the Starship config at {{BLUE}}${config}{{RESET}}"
+    if _write_starship_identity "${config}" "${updated_layout}" "${updated_right}" "${hostname_format}"; then
+        logc "    - configured the Starship prompt to show {{BOLD}}username@hostname{{RESET}} in two colors"
     else
-        logc "- {{DIM}}the Starship config at ${config} already sets [username], [hostname] and [container]; left unchanged{{RESET}}"
+        logc "    - {{RED}}could not configure the Starship prompt{{RESET}}"
+        return 1
     fi
 }
 
@@ -1068,7 +1324,7 @@ function install_starship_for_host() {
     if is_windows; then
         pm_install winget Starship.Starship || return 1
     elif is_nixos; then
-        logc "- installing {{BOLD}}{{BLUE}}Starship{{RESET}} {{DIM}}(nixpkgs){{RESET}}"
+        logc "    - installing {{BOLD}}{{BLUE}}Starship{{RESET}} {{DIM}}(nixpkgs){{RESET}}"
         nix_install starship || return 1
     else
         # The script-based install needs curl. Install it here, where
@@ -1178,7 +1434,7 @@ function _ensure_in_etc_shells() {
     if [ -r "${shells_file}" ] && grep -qxF "${shell_path}" "${shells_file}"; then
         return 0
     fi
-    logc "- adding {{BLUE}}${shell_path}{{RESET}} to ${shells_file}"
+    logc "    - adding {{BLUE}}${shell_path}{{RESET}} to ${shells_file}"
     printf '%s\n' "${shell_path}" | _bootstrap_privileged tee -a "${shells_file}" > /dev/null
 }
 
@@ -1201,7 +1457,7 @@ function set_login_shell() {
     elif has_command "usermod"; then
         _bootstrap_privileged usermod -s "${shell_path}" "${user}"
     else
-        logc "- {{RED}}ERROR:{{RESET}} neither {{BOLD}}chsh{{RESET}} nor {{BOLD}}usermod{{RESET}} is available to change the login shell"
+        logc "    - {{RED}}ERROR:{{RESET}} neither {{BOLD}}chsh{{RESET}} nor {{BOLD}}usermod{{RESET}} is available to change the login shell"
         return 1
     fi
 }
@@ -1220,7 +1476,7 @@ function configure_zsh_for_user() {
     local adaptive="${ADAPTIVE_SHELL:-${ROOT}}/adaptive.sh"
 
     if [ -f "${zshrc}" ] && grep -qF "adaptive.sh" "${zshrc}"; then
-        logc "- {{DIM}}${zshrc} already sources adaptive.sh; left unchanged{{RESET}}"
+        logc "    - {{DIM}}${zshrc} already sources adaptive.sh; left unchanged{{RESET}}"
         return 0
     fi
 
@@ -1243,7 +1499,7 @@ function configure_zsh_for_user() {
         printf '%s\n' "# <<< adaptive-shell <<<"
     } >> "${zshrc}" || return 1
 
-    logc "- configured {{BLUE}}${zshrc}{{RESET}} to load adaptive-shell"
+    logc "    - configured {{BLUE}}${zshrc}{{RESET}} to load adaptive-shell"
 }
 
 # switch_to_zsh
@@ -1253,7 +1509,7 @@ function configure_zsh_for_user() {
 # that last part becomes a printed follow-up.
 function switch_to_zsh() {
     if ! has_command "zsh"; then
-        logc "- installing {{BOLD}}{{BLUE}}zsh{{RESET}}"
+        logc "    - installing {{BOLD}}{{BLUE}}zsh{{RESET}}"
         if install_zsh_for_host; then
             BOOTSTRAP_INSTALLED+=("zsh")
         else
@@ -1265,10 +1521,10 @@ function switch_to_zsh() {
     configure_zsh_for_user || BOOTSTRAP_FAILED+=("zsh config (.zshrc)")
 
     if is_nixos; then
-        logc "- on NixOS the login shell is declared in {{BOLD}}configuration.nix{{RESET}}; add:"
-        logc "    {{BOLD}}programs.zsh.enable = true;{{RESET}}"
-        logc "    {{BOLD}}users.users.${USER:-<you>}.shell = pkgs.zsh;{{RESET}}"
-        logc "  then run {{BOLD}}sudo nixos-rebuild switch{{RESET}}"
+        logc "    - on NixOS the login shell is declared in {{BOLD}}configuration.nix{{RESET}}; add:"
+        logc "      {{BOLD}}programs.zsh.enable = true;{{RESET}}"
+        logc "      {{BOLD}}users.users.${USER:-<you>}.shell = pkgs.zsh;{{RESET}}"
+        logc "      then run {{BOLD}}sudo nixos-rebuild switch{{RESET}}"
         BOOTSTRAP_TODO+=("set zsh as the login shell in configuration.nix")
         return 0
     fi
@@ -1282,9 +1538,9 @@ function switch_to_zsh() {
 
     if _ensure_in_etc_shells "${shell_path}" && set_login_shell "${shell_path}"; then
         BOOTSTRAP_INSTALLED+=("login shell -> zsh")
-        logc "- login shell is now {{BOLD}}${shell_path}{{RESET}} {{DIM}}(from your next login; {{BOLD}}exec zsh{{RESET}}{{DIM}} starts it now){{RESET}}"
+        logc "    - login shell is now {{BOLD}}${shell_path}{{RESET}} {{DIM}}(from your next login; {{BOLD}}exec zsh{{RESET}}{{DIM}} starts it now){{RESET}}"
     else
-        logc "- {{YELLOW}}WARN:{{RESET}} could not change the login shell; run {{BOLD}}chsh -s ${shell_path}{{RESET}} yourself"
+        logc "    - {{YELLOW}}WARN:{{RESET}} could not change the login shell; run {{BOLD}}chsh -s ${shell_path}{{RESET}} yourself"
         BOOTSTRAP_FAILED+=("login shell -> zsh")
         return 1
     fi
@@ -1335,22 +1591,22 @@ function bootstrap_step_bash() {
     fi
 
     if [ -n "${running_version}" ]; then
-        logc "- running Bash ${running_version%%(*}"
+        logc "    - running Bash ${running_version%%(*}"
     else
-        logc "- bootstrap is using Bash ${BASH_VERSION%%(*}"
+        logc "    - bootstrap is using Bash ${BASH_VERSION%%(*}"
     fi
     if [ -n "${login_major}" ]; then
-        logc "- login shell uses Bash major version ${login_major}"
+        logc "    - login shell uses Bash major version ${login_major}"
     fi
     if is_windows; then
-        logc "- Bash upgrades are managed by Git for Windows"
+        logc "    - Bash upgrades are managed by Git for Windows"
         return 0
     fi
     if [[ "${running_version}" != 3.* && "${login_major}" != 3 ]]; then
         if [ "${detected_version%%.*}" -ge 4 ]; then
-            logc "- Bash upgrade skipped. Bash ${detected_version%%(*} is modern"
+            logc "    - bash upgrade skipped; bash ${detected_version%%(*} is modern"
         else
-            logc "- Bash upgrade skipped (requires Bash 3 as the running or login shell)"
+            logc "    - Bash upgrade skipped (requires Bash 3 as the running or login shell)"
         fi
         return 0
     fi
@@ -1362,13 +1618,13 @@ function bootstrap_step_bash() {
             question="Bash 3 detected. Install Bash 4 or newer and use it as your login shell?"
         fi
         if ! confirm "${question}" n; then
-            logc "- Bash upgrade declined"
+            logc "    - Bash upgrade declined"
             return 0
         fi
 
         if is_mac && ! has_command brew && ! has_command port; then
             if ! confirm "Install Homebrew to install Bash?" n; then
-                logc "- Bash installation skipped because Homebrew setup was declined"
+                logc "    - Bash installation skipped because Homebrew setup was declined"
                 return 0
             fi
             if ! install_homebrew; then
@@ -1382,31 +1638,31 @@ function bootstrap_step_bash() {
             shell_path="$(modern_bash_path "${login_bash}")" || shell_path=""
         fi
         if [ -z "${shell_path}" ]; then
-            logc "- {{YELLOW}}WARN:{{RESET}} could not find Bash 4 or newer after installation"
+            logc "    - {{YELLOW}}WARN:{{RESET}} could not find Bash 4 or newer after installation"
             BOOTSTRAP_FAILED+=("Bash")
             return 1
         fi
         BOOTSTRAP_INSTALLED+=("Bash")
     else
-        logc "- modern Bash is already installed at ${shell_path}"
+        logc "    - modern Bash is already installed at ${shell_path}"
         if [ "${login_major}" = 3 ] && ! confirm "Bash 3 detected. Use ${shell_path} as your login shell?" n; then
-            logc "- Bash login shell upgrade declined"
+            logc "    - Bash login shell upgrade declined"
             return 0
         fi
     fi
 
     printf -v start_command 'exec %q -l' "${shell_path}"
-    logc "- start modern Bash in this terminal with {{BOLD}}${start_command}{{RESET}}"
+    logc "    - start modern Bash in this terminal with {{BOLD}}${start_command}{{RESET}}"
 
     if [ "${login_major}" = 3 ] && [ "${shell_path}" != "${current}" ]; then
         if is_nixos; then
-            logc "- set {{BOLD}}users.users.${USER:-<you>}.shell = pkgs.bashInteractive;{{RESET}} in configuration.nix, then run {{BOLD}}sudo nixos-rebuild switch{{RESET}}"
+            logc "    - set {{BOLD}}users.users.${USER:-<you>}.shell = pkgs.bashInteractive;{{RESET}} in configuration.nix, then run {{BOLD}}sudo nixos-rebuild switch{{RESET}}"
             BOOTSTRAP_TODO+=("set Bash as the login shell in configuration.nix")
         elif _ensure_in_etc_shells "${shell_path}" && set_login_shell "${shell_path}"; then
-            logc "- your next login will use {{BOLD}}${shell_path}{{RESET}}"
+            logc "    - your next login will use {{BOLD}}${shell_path}{{RESET}}"
             BOOTSTRAP_INSTALLED+=("login shell -> Bash")
         else
-            logc "- {{YELLOW}}WARN:{{RESET}} could not set ${shell_path} as the login shell"
+            logc "    - {{YELLOW}}WARN:{{RESET}} could not set ${shell_path} as the login shell"
             BOOTSTRAP_FAILED+=("login shell -> Bash")
             return 1
         fi
@@ -1434,30 +1690,28 @@ function _bootstrap_join() {
 function _bootstrap_list() {
     local item
     for item in "$@"; do
-        logc "    {{DIM}}•{{RESET}} ${item}"
+        logc "        {{DIM}}•{{RESET}} ${item}"
     done
 }
 
 # bootstrap_step_starship
 #
-# Step 1: offers to install Starship, then configures its prompt.
+# Step 1: offers to install Starship, then checks its prompt.
 function bootstrap_step_starship() {
     logc "\n{{BOLD}}1. Prompt{{RESET}}"
     if has_command "starship"; then
-        logc "- {{BOLD}}starship{{RESET}} is already installed"
-        configure_starship_prompt
-        return 0
+        logc "    - {{BOLD}}starship{{RESET}} is already installed"
+    else
+        logc "    - {{BOLD}}{{GREEN}}starship{{RESET}} -- the prompt this config expects -- is not installed"
+        confirm "Install Starship?" || return 0
+        if ! install_starship_for_host; then
+            BOOTSTRAP_FAILED+=("Starship")
+            return 0
+        fi
+        BOOTSTRAP_INSTALLED+=("Starship")
     fi
 
-    logc "- {{BOLD}}{{GREEN}}starship{{RESET}} -- the prompt this config expects -- is not installed"
-    if confirm "Install Starship?"; then
-        if install_starship_for_host; then
-            BOOTSTRAP_INSTALLED+=("Starship")
-            configure_starship_prompt
-        else
-            BOOTSTRAP_FAILED+=("Starship")
-        fi
-    fi
+    configure_starship_prompt || BOOTSTRAP_FAILED+=("Starship prompt")
 }
 
 # bootstrap_step_shell [running_bash_version]
@@ -1468,11 +1722,11 @@ function bootstrap_step_shell() {
 
     local current
     if ! current="$(login_shell)"; then
-        logc "- {{DIM}}skipped: no login shell to change on this host{{RESET}}"
+        logc "    - {{DIM}}skipped: no login shell to change on this host{{RESET}}"
     else
-        logc "- login shell is {{BOLD}}${current##*/}{{RESET}} {{DIM}}(${current}){{RESET}}"
+        logc "    - login shell is {{BOLD}}${current##*/}{{RESET}} {{DIM}}(${current}){{RESET}}"
         if [[ "${current##*/}" == bash ]] && confirm "Do you want to switch to zsh?"; then
-            logc "- Bash upgrade skipped because you chose zsh"
+            logc "    - Bash upgrade skipped because you chose zsh"
             switch_to_zsh
             return
         fi
@@ -1493,32 +1747,109 @@ function bootstrap_step_core_utils() {
     done <<< "$(missing_core_utils)"
 
     if [ "${#missing[@]}" -eq 0 ]; then
-        logc "- all core utilities are already installed"
+        logc "    - all core utilities are already installed"
         return 0
     fi
 
-    logc "- not yet installed:"
+    logc "    - not yet installed:"
     _bootstrap_list "${missing[@]}"
     if confirm "Install them?"; then
         install_core_utils
     fi
 }
 
+# bootstrap_step_uv
+#
+# Step 4: offers to install uv when it is missing.
+function bootstrap_step_uv() {
+    logc "\n{{BOLD}}4. Python package manager{{RESET}}"
+
+    if has_command "uv"; then
+        logc "    - {{BOLD}}uv{{RESET}} is already installed"
+        return 0
+    fi
+
+    if confirm "Install uv?"; then
+        if install_uv_for_host; then
+            BOOTSTRAP_INSTALLED+=("uv")
+        else
+            BOOTSTRAP_FAILED+=("uv")
+        fi
+    fi
+}
+
+# bootstrap_offer_node_and_npm
+#
+# Offers to install whichever of Node.js and npm are missing and records
+# each outcome so a partial installation is visible in the summary.
+function bootstrap_offer_node_and_npm() {
+    local -a missing=()
+    has_command "node" || missing+=(node)
+    has_command "npm" || missing+=(npm)
+    if [ "${#missing[@]}" -eq 0 ]; then
+        logc "    - {{BOLD}}Node.js{{RESET}} and {{BOLD}}npm{{RESET}} are already installed"
+        return 0
+    fi
+
+    local label
+    case "${missing[*]}" in
+        "node npm") label="Node.js and npm" ;;
+        node) label="Node.js" ;;
+        npm) label="npm" ;;
+    esac
+    logc "    - {{BOLD}}${label}{{RESET}} missing"
+    confirm "Install ${label}?" || return 0
+
+    install_node_and_npm_for_host || true
+    local tool
+    for tool in "${missing[@]}"; do
+        label="${tool}"
+        [[ "${tool}" != node ]] || label="Node.js"
+        if has_command "${tool}"; then
+            BOOTSTRAP_INSTALLED+=("${label}")
+        else
+            BOOTSTRAP_FAILED+=("${label}")
+        fi
+    done
+}
+
+# bootstrap_step_javascript
+#
+# Step 5: checks Node.js and npm together and offers Bun separately.
+function bootstrap_step_javascript() {
+    logc "\n{{BOLD}}5. JavaScript{{RESET}}"
+    bootstrap_offer_node_and_npm
+
+    if has_command "bun"; then
+        logc "    - {{BOLD}}Bun{{RESET}} is already installed"
+        return 0
+    fi
+
+    logc "    - {{BOLD}}Bun{{RESET}} is missing"
+    if confirm "Install Bun?"; then
+        if install_bun_for_host; then
+            BOOTSTRAP_INSTALLED+=("Bun")
+        else
+            BOOTSTRAP_FAILED+=("Bun")
+        fi
+    fi
+}
+
 # bootstrap_step_rust
 #
-# Step 4: offers to install Rust and cargo-binstall.
+# Step 6: offers to install Rust and cargo-binstall.
 function bootstrap_step_rust() {
-    logc "\n{{BOLD}}4. Rust{{RESET}}"
+    logc "\n{{BOLD}}6. Rust{{RESET}}"
 
     if has_command "cargo" && has_command "cargo-binstall"; then
-        logc "- {{BOLD}}Rust{{RESET}} and {{BOLD}}cargo-binstall{{RESET}} are already installed"
+        logc "    - {{BOLD}}Rust{{RESET}} and {{BOLD}}cargo-binstall{{RESET}} are already installed"
         retry_core_utils_with_cargo
         return 0
     fi
 
     local question="Install Rust (rustup) and cargo-binstall?"
     if has_command "cargo"; then
-        logc "- {{BOLD}}Rust{{RESET}} is installed but {{BOLD}}cargo-binstall{{RESET}} is not"
+        logc "    - {{BOLD}}Rust{{RESET}} is installed but {{BOLD}}cargo-binstall{{RESET}} is not"
         question="Install cargo-binstall?"
     fi
 
@@ -1544,13 +1875,13 @@ function bootstrap_step_rust() {
 
 # bootstrap_step_ai_agents
 #
-# Step 5: offers to install the missing AI agent CLIs. Skipped when
+# Step 7: offers to install the missing AI agent CLIs. Skipped when
 # `curl` is not installed.
 function bootstrap_step_ai_agents() {
-    logc "\n{{BOLD}}5. AI agents{{RESET}}"
+    logc "\n{{BOLD}}7. AI agents{{RESET}}"
 
     if ! has_command "curl"; then
-        logc "- {{DIM}}skipped: the agent installers need {{BOLD}}curl{{RESET}}{{DIM}}, which is not installed{{RESET}}"
+        logc "    - {{DIM}}skipped: the agent installers need {{BOLD}}curl{{RESET}}{{DIM}}, which is not installed{{RESET}}"
         return 0
     fi
 
@@ -1561,11 +1892,11 @@ function bootstrap_step_ai_agents() {
     done <<< "$(missing_ai_agents)"
 
     if [ "${#missing[@]}" -eq 0 ]; then
-        logc "- all AI agent CLIs are already installed"
+        logc "    - all AI agent CLIs are already installed"
         return 0
     fi
 
-    logc "- not yet installed:"
+    logc "    - not yet installed:"
     _bootstrap_list "${missing[@]}"
     if confirm "Install the AI agent CLIs?"; then
         install_ai_agents
@@ -1575,7 +1906,8 @@ function bootstrap_step_ai_agents() {
 # adaptive_bootstrap_run [running_bash_version]
 #
 # Runs the interactive first-run setup for Starship, the login shell, core
-# utilities, Rust and AI agents. Returns non-zero when a requested step fails.
+# utilities, uv, JavaScript, Rust and AI agents. Returns non-zero when a
+# requested step fails.
 function adaptive_bootstrap_run() {
     local where
     where="$(os)"
@@ -1593,6 +1925,8 @@ function adaptive_bootstrap_run() {
     bootstrap_step_starship
     bootstrap_step_shell "${1-${BASH_VERSION}}"
     bootstrap_step_core_utils
+    bootstrap_step_uv
+    bootstrap_step_javascript
     bootstrap_step_rust
     bootstrap_step_ai_agents
 
