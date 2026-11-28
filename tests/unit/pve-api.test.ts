@@ -1,7 +1,86 @@
 import { describe, it, expect } from 'vitest'
-import { sourceScript } from "../helpers"
+import { runInShell, sourceScript } from "../helpers"
+
+const guest = { name: 'my-container', node: 'pve02', vmid: 101, type: 'lxc', status: 'running' }
+const guestLookupEnvironment = {
+    PVE_API_TOKEN: 'reader@pve!guest=test-secret',
+    PROXMOX_HOST: 'offline.example',
+    PROXMOX_FALLBACK: 'pve.example',
+    PROXMOX_API_PORT: '8443',
+    PVE_INVENTORY: JSON.stringify({ data: [
+        { ...guest, name: 'my-container.example' },
+        { ...guest, type: 'qemu', vmid: 102 },
+    ] }),
+    PVE_GUEST_CONFIG: JSON.stringify({ data: { net0: 'name=eth0,bridge=vmbr0,hwaddr=AA:BB:CC:DD:EE:FF' } }),
+}
+const guestLookupSetup = `
+    source ./utils/pve.sh
+    is_lxc() { return 0; }
+    hostname() { printf '%s\\n' my-container; }
+    _pve_local_macs() { printf '%s\\n' aa:bb:cc:dd:ee:ff; }
+    curl() {
+        local header='' url=''
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                -H) header="$2"; shift ;;
+                https://*) url="$1" ;;
+            esac
+            shift
+        done
+        [[ "$header" == 'Authorization: PVEAPIToken=reader@pve!guest=test-secret' ]] || return 22
+        case "$url" in
+            'https://pve.example:8443/api2/json/cluster/resources?type=vm') printf '%s\\n' "$PVE_INVENTORY" ;;
+            'https://pve.example:8443/api2/json/nodes/pve02/lxc/101/config?current=1') printf '%s\\n' "$PVE_GUEST_CONFIG" ;;
+            *) return 22 ;;
+        esac
+    }
+`
 
 describe('Proxmox VE utilities - API Functions', () => {
+    describe('whereami()', () => {
+        it.each(['bash', 'zsh'] as const)('locates a short LXC hostname via the fallback API in %s', shell => {
+            const result = runInShell(shell, `${guestLookupSetup}
+                whereami --quiet && whereami --json && printf 'shell still running\\n'
+            `, { env: guestLookupEnvironment })
+
+            expect(result.code, result.stderr).toBe(0)
+            const [quiet, json, continuation] = result.stdout.split('\n')
+            expect(quiet).toBe('pve02:101')
+            expect(JSON.parse(json)).toEqual({ hostname: guest.name, node: guest.node, vmid: guest.vmid, type: guest.type })
+            expect(continuation).toBe('shell still running')
+        })
+
+        it('rejects ambiguous hostnames and leaves the caller running', () => {
+            const result = runInShell('bash', `${guestLookupSetup}
+                whereami --quiet
+                printf 'whereami returned %s\\n' "$?"
+            `, { env: {
+                ...guestLookupEnvironment,
+                PVE_INVENTORY: JSON.stringify({ data: [guest, { ...guest, node: 'pve03', vmid: 103 }] }),
+            } })
+
+            expect(result.stdout).toBe('whereami returned 3')
+            expect(result.stderr).toContain('Multiple Proxmox guests matched hostname my-container')
+        })
+    })
+
+    describe('is_pve_lxc()', () => {
+        it.each(['bash', 'zsh'] as const)('checks the configured MAC for a running LXC in %s', shell => {
+            const result = runInShell(shell, `${guestLookupSetup}\nis_pve_lxc`, { env: guestLookupEnvironment })
+
+            expect(result).toMatchObject({ code: 0, stdout: '', stderr: '' })
+        })
+
+        it('rejects another LXC with the same hostname and a different MAC', () => {
+            const result = runInShell('bash', `${guestLookupSetup}\nis_pve_lxc`, { env: {
+                ...guestLookupEnvironment,
+                PVE_GUEST_CONFIG: JSON.stringify({ data: { net0: 'name=eth0,hwaddr=00:11:22:33:44:55' } }),
+            } })
+
+            expect(result).toMatchObject({ code: 1, stdout: '', stderr: '' })
+        })
+    })
+
     describe('has_pve_api_key()', () => {
         describe('environment variable checks', () => {
             it('should return success when PVE_API_KEY env var is set', () => {

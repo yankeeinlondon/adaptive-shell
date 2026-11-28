@@ -351,21 +351,31 @@ function get_proxmox_node() {
     echo "${node}"
 }
 
-# get_pve_api_key()
+# get_pve_api_key
 #
-# Get's the API Key from the environment or in a known
-# shared storage location.
-function get_pve_api_key() {
-    # Check for mounted config in containers/VMs
-    if is_lxc || is_vm; then
-        if file_exists "${HOME}/.config/pve/api-key.env"; then
-            source "${HOME}/.config/pve/api-key.env";
-            echo "${PVE_API_KEY}"
-        fi
-    elif ! is_pve_host; then
-        echo "${PVE_API_KEY}"
+# Read the Proxmox API token from the environment or a per-user config file.
+# Source config files in a subshell so their assignments stay local.
+function get_pve_api_key() (
+    local token="${PVE_API_TOKEN:-${PVE_API_KEY:-}}"
+    local config_file
+
+    if [[ -z "$token" ]]; then
+        for config_file in "${ENV_FILE:-}" "${HOME}/.config/pve/api-key.env"; do
+            [[ -r "$config_file" ]] || continue
+            # shellcheck source=/dev/null
+            source "$config_file" >&2 || continue
+            token="${PVE_API_TOKEN:-${PVE_API_KEY:-}}"
+            [[ -z "$token" ]] || break
+        done
     fi
-}
+
+    if [[ -z "$token" && -r "${HOME}/.config/pve/api-key" ]]; then
+        IFS= read -r token < "${HOME}/.config/pve/api-key" || true
+    fi
+
+    [[ -n "$token" ]] || return 1
+    printf '%s\n' "$token"
+)
 
 
 # pve_apply_filter
@@ -381,6 +391,22 @@ function pve_apply_filter() {
     stdout "${processed}"
 }
 
+
+# _pve_http_get <host> <port> <path> <token>
+#
+# Fetch a JSON REST response from a Proxmox HTTPS endpoint.
+function _pve_http_get() {
+    local api_host="$1"
+    local -r api_port="$2" api_path="$3" api_token="$4"
+
+    if [[ "$api_host" == *:* && "$api_host" != \[*\] ]]; then
+        api_host="[$api_host]"
+    fi
+
+    curl -fsk --globoff --connect-timeout 2 --max-time 10 \
+        -H "Authorization: PVEAPIToken=${api_token}" \
+        "https://${api_host}:${api_port}${PVE_API_BASE}${api_path#/}"
+}
 
 # pve_api_call <path> <filter> <suggested_host>
 function pve_api_call() {
@@ -400,16 +426,13 @@ function pve_api_call() {
         error "No Proxmox host found. Set PROXMOX_HOST environment variable." ${EXIT_API}
     fi
 
-    local -r url="https://${host}:${PVE_API_PORT}${PVE_API_BASE}${api_path}"
+    local -r url="https://${host}:${PVE_API_PORT}${PVE_API_BASE}${api_path#/}"
 
     local result
-    result=$(curl -sk --max-time 10 \
-        -H "Authorization: PVEAPIToken=${PVE_API_TOKEN}" \
-        "${url}" 2>/dev/null
-    )
-
-    if [[ -z "${result}" ]] || ! echo "${result}" | jq -e '.data' &>/dev/null; then
+    if ! result="$(_pve_http_get "${host}" "${PVE_API_PORT}" "${api_path}" "${PVE_API_TOKEN:-}")" ||
+        ! printf '%s\n' "$result" | jq -e '.data' >/dev/null 2>&1; then
         error "Proxmox API call failed: GET ${url}" ${EXIT_API}
+        return ${EXIT_API}
     fi
 
     result=$(pve_apply_filter "${result}" "${filter}")

@@ -72,16 +72,11 @@ function is_root_user() {
 
 # is_pve_container
 #
-# Test whether current host is an LXC container or KVM VM
-# running on Proxmox VE with API access available.
-# Returns 0 if true, 1 if false.
-#
-# Note: Uses is_kvm_vm() instead of is_vm() to specifically detect
-# Proxmox/KVM virtualization rather than any hypervisor (which would
-# match Azure, VMware, Hyper-V, etc.)
+# Check for an LXC or KVM guest with locally configured Proxmox API credentials.
+# Use is_pve_lxc for an API-backed check of the LXC's placement.
 function is_pve_container() {
     source "${UTILS}/pve.sh"
-    # Must be running in an LXC container or KVM VM (Proxmox-specific)
+    # A guest can be managed by Proxmox when it uses LXC or KVM.
     if ! is_lxc && ! is_kvm_vm; then
         return 1
     fi
@@ -166,16 +161,28 @@ is_docker() {
 #
 # Check for LXC container (Linux only)
 is_lxc() {
-    # These checks only apply to Linux
     [[ "$(uname -s)" != "Linux" ]] && return 1
 
-    # Check common LXC indicators
-    if grep -q 'container=lxc' /proc/1/environ 2>/dev/null ||
-       [ -f /run/.containerenv ] ||
-       ( [ -f /proc/1/cgroup ] && grep -qi 'lxc' /proc/1/cgroup ); then
-        return 0
+    local container_type
+    if has_command systemd-detect-virt &&
+        container_type="$(systemd-detect-virt --container 2>/dev/null)"; then
+        [[ "$container_type" == lxc || "$container_type" == lxc-libvirt ]]
+        return $?
     fi
-    return 1
+
+    ( tr '\000' '\n' 2>/dev/null < /proc/1/environ ) |
+        grep -x -e 'container=lxc' -e 'container=lxc-libvirt' >/dev/null ||
+        grep -qiE '(^|[:/])lxc([./-]|$)' /proc/1/cgroup 2>/dev/null
+}
+
+# is_pve_lxc
+#
+# Check whether this LXC matches a running container on the configured Proxmox API.
+# Requires API access and an interface MAC that matches the container configuration.
+function is_pve_lxc() {
+    is_lxc || return 1
+    source "${UTILS}/pve.sh" || return 1
+    _pve_guest_location lxc false true >/dev/null 2>&1 || return 1
 }
 
 # is_vm

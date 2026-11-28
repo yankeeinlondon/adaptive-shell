@@ -37,8 +37,10 @@ EXIT_NOTFOUND=3
 
 
 # Proxmox API Port
-PROXMOX_API_PORT="${PROXMOX_API_PORT:-8006}"
-API_BASE="/api2/json/"
+PROXMOX_API_PORT="${PROXMOX_API_PORT:-${PVE_API_PORT:-8006}}"
+# Kept for callers that source this script.
+# shellcheck disable=SC2034
+API_BASE="${PVE_API_BASE}"
 
 # pve_api_get <path> [filter] [host]
 #
@@ -91,7 +93,7 @@ function about_container() {
     local message
 
     if is_lxc; then
-        if is_pve_container; then
+        if is_pve_lxc; then
             message="{{BOLD}}Proxmox LXC{{RESET}} container"
         else
             message="{{BOLD}}LXC{{RESET}} container"
@@ -111,142 +113,159 @@ function about_container() {
 }
 
 
-# whereami - Show which Proxmox node and VMID this container is running on
+# _pve_local_macs
 #
-# Usage: whereami [-q|--quiet] [-j|--json]
-#
-# Options:
-#   -q, --quiet   Output only "node:vmid" (for scripting)
-#   -j, --json    Output as JSON
-#   -h, --help    Show this help
-function whereami() {
-    set -euo pipefail
+# List readable non-loopback interface addresses from the local Linux namespace.
+function _pve_local_macs() (
+    [[ -d /sys/class/net ]] || return 1
+    if is_zsh; then
+        setopt null_glob
+    fi
 
-    # Parse arguments (before colors are set up)
-    QUIET=false
-    JSON=false
-    VERBOSE=false
+    local address_file mac
+    for address_file in /sys/class/net/*/address; do
+        [[ "$address_file" == */lo/address || ! -r "$address_file" ]] && continue
+        if IFS= read -r mac < "$address_file"; then
+            printf '%s\n' "$mac"
+        fi
+    done
+)
+
+# _pve_lxc_mac_matches <host> <token> <location-json>
+#
+# Check local interface addresses against the running container's current config.
+function _pve_lxc_mac_matches() {
+    local -r api_host="$1" token="$2" location="$3"
+    local macs config_path config
+
+    macs="$(_pve_local_macs)" && [[ -n "$macs" ]] || return 1
+    config_path="$(jq -r '"/nodes/\(.node)/lxc/\(.vmid)/config?current=1"' <<< "$location")" || return 1
+    config="$(_pve_http_get "$api_host" "$PROXMOX_API_PORT" "$config_path" "$token")" || return 1
+
+    jq -e --arg macs "$macs" '
+        ($macs | ascii_downcase | split("\n")) as $local
+        | any(.data | to_entries[] | select(.key | test("^net[0-9]+$"))
+            | .value | strings | split(",")[]
+            | select(startswith("hwaddr=")) | ltrimstr("hwaddr=") | ascii_downcase;
+            . as $mac | ($local | index($mac)) != null)
+    ' <<< "$config" >/dev/null
+}
+
+# _pve_guest_location [type] [verbose] [verify-mac]
+#
+# Return the unique Proxmox inventory match for the local hostname as JSON.
+# When verify-mac is true, require a running LXC with a matching local interface.
+function _pve_guest_location() {
+    local -r guest_type="${1:-}" verbose="${2:-false}" verify_mac="${3:-false}"
+    local token guest_hostname api_host result matches='' location
+    local -a candidates
+
+    if ! has_command jq || ! has_command curl; then
+        printf '%s\n' 'Proxmox guest lookup requires curl and jq.' >&2
+        return "$EXIT_CONFIG"
+    fi
+    if ! token="$(get_pve_api_key)"; then
+        printf '%s\n' 'Set PVE_API_TOKEN or configure ~/.config/pve/api-key.env.' >&2
+        return "$EXIT_CONFIG"
+    fi
+    if ! guest_hostname="$(hostname)" || [[ -z "$guest_hostname" ]]; then
+        printf '%s\n' 'Could not determine the local hostname.' >&2
+        return "$EXIT_CONFIG"
+    fi
+
+    candidates=( "${PROXMOX_HOST:-}" "${PROXMOX_FALLBACK:-}" )
+    if [[ -z "${PROXMOX_HOST:-}${PROXMOX_FALLBACK:-}" ]]; then
+        candidates=( pve.home pve.local pve )
+    fi
+    for api_host in "${candidates[@]}"; do
+        [[ -n "$api_host" ]] || continue
+        if result="$(_pve_http_get "$api_host" "$PROXMOX_API_PORT" '/cluster/resources?type=vm' "$token")" &&
+            matches="$(jq -ce --arg hostname "$guest_hostname" --arg guest_type "$guest_type" \
+                --argjson verify_mac "$verify_mac" '
+                def matches_hostname:
+                    (.name == $hostname) or (.type == "lxc" and (.name | strings
+                        | (split(".")[0] == $hostname or . == ($hostname | split(".")[0]))));
+                .data | arrays
+                | [.[] | objects
+                    | select(.type == "lxc" or .type == "qemu")
+                    | select($guest_type == "" or .type == $guest_type)
+                    | select(matches_hostname)
+                    | select(($verify_mac | not) or .status == "running")
+                    | select(.node | strings | test("^[A-Za-z0-9][A-Za-z0-9._-]*$"))
+                    | select(.vmid | numbers | . > 0 and . == floor)
+                    | {hostname: $hostname, node, vmid, type}]
+            ' <<< "$result" 2>/dev/null)"; then
+            break
+        fi
+    done
+    if [[ -z "$matches" ]]; then
+        printf '%s\n' 'Could not query Proxmox guest inventory. Check PROXMOX_HOST and the API token.' >&2
+        return "$EXIT_API"
+    fi
+
+    case "$(jq length <<< "$matches")" in
+        0)
+            printf 'No Proxmox guest matched hostname %s.\n' "$guest_hostname" >&2
+            if [[ "$verbose" == true ]]; then
+                jq -r '.data[] | "  \(.name) (\(.type)) on \(.node)"' <<< "$result" >&2
+            fi
+            return "$EXIT_NOTFOUND"
+            ;;
+        1) ;;
+        *)
+            printf 'Multiple Proxmox guests matched hostname %s.\n' "$guest_hostname" >&2
+            return "$EXIT_NOTFOUND"
+            ;;
+    esac
+
+    location="$(jq -c '.[0]' <<< "$matches")" || return "$EXIT_API"
+    if [[ "$verify_mac" == true ]] && ! _pve_lxc_mac_matches "$api_host" "$token" "$location"; then
+        return "$EXIT_NOTFOUND"
+    fi
+    printf '%s\n' "$location"
+}
+
+# whereami [-q|--quiet] [-j|--json] [-v|--verbose]
+#
+# Find the current guest in Proxmox inventory and report its node and VMID.
+function whereami() {
+    local quiet=false json=false verbose=false guest_type='' location
 
     while [[ $# -gt 0 ]]; do
-        case $1 in
-            -q|--quiet)
-                QUIET=true
-                shift
-                ;;
-            -j|--json)
-                JSON=true
-                shift
-                ;;
-            -v|--verbose)
-                VERBOSE=true
-                shift
-                ;;
-
+        case "$1" in
+            -q|--quiet) quiet=true ;;
+            -j|--json) json=true ;;
+            -v|--verbose) verbose=true ;;
             -h|--help)
-                setup_colors
-                usage
+                printf '%s\n' \
+                    'Usage: whereami [-q|--quiet] [-j|--json] [-v|--verbose]' \
+                    '  --quiet    Print node:vmid' \
+                    '  --json     Print hostname, node, vmid, and type as JSON' \
+                    '  --verbose  List visible guests when the hostname does not match'
+                return 0
                 ;;
             *)
-                setup_colors
-                log_error "Unknown option: $1"
-                usage
+                printf 'Unknown whereami option: %s\n' "$1" >&2
+                return "$EXIT_CONFIG"
                 ;;
         esac
+        shift
     done
 
-    # Check dependencies
-    if ! has_command "jq"; then
-        logc "{{BOLD}}{{BLUE}}jq{{RESET}} is required for Proxmox API calls."
-        if confirm "Install jq now?"; then
-            if ! install_jq; then
-                error "Failed to install {{BOLD}}{{BLUE}}jq{{RESET}}" "${EXIT_API}"
-            fi
-        else
-            logc "Ok. Quitting for now, you can install {{BOLD}}{{BLUE}}jq{{RESET}} and then run this command again.\n"
-            # shellcheck disable=SC2086
-            return ${EXIT_CONFIG}
-        fi
+    if is_lxc; then
+        guest_type=lxc
+    elif is_kvm_vm; then
+        guest_type=qemu
     fi
+    location="$(_pve_guest_location "$guest_type" "$verbose")" || return $?
 
-    if ! has_command "curl"; then
-        logc "{{BOLD}}{{BLUE}}curl{{RESET}} is required for Proxmox API calls."
-        if confirm "Install curl now?"; then
-            if ! install_curl; then
-                error "Failed to install {{BOLD}}{{BLUE}}curl{{RESET}}" "${EXIT_API}"
-            fi
-        else
-            logc "Ok. Quitting for now, you can install {{BOLD}}{{BLUE}}jq{{RESET}} and then run this command again.\n"
-            # shellcheck disable=SC2086
-            return ${EXIT_CONFIG}
-        fi
-    fi
-
-    # Load API token
-    if [[ ! -f "$ENV_FILE" ]]; then
-        error "API token file not found at $ENV_FILE" "${EXIT_CONFIG}"
-    fi
-
-    # shellcheck source=/dev/null
-    source "$ENV_FILE"
-
-    if [[ -z "${PVE_API_TOKEN:-}" ]]; then
-        error "PVE_API_TOKEN not set in $ENV_FILE" "${EXIT_CONFIG}"
-    fi
-
-    HOSTNAME=$(hostname)
-    debug "whereami" "Looking for hostname: $HOSTNAME"
-
-    # Resolve seed node (dynamic discovery with fallbacks)
-    SEED_NODE=$(resolve_seed_node)
-    debug "whereami" "Using seed node: $SEED_NODE"
-
-    # Single API call to get all VMs/LXCs across entire cluster
-    debug "whereami" "Querying cluster resources..."
-    RESULT=$(curl -sk --max-time 10 \
-        -H "Authorization: PVEAPIToken=$PVE_API_TOKEN" \
-        "https://$SEED_NODE:8006/api2/json/cluster/resources?type=vm" 2>/dev/null)
-
-    if [[ -z "$RESULT" ]] || ! echo "$RESULT" | jq -e '.data' &>/dev/null; then
-        log_error "Failed to query PVE cluster API"
-        exit $EXIT_API
-    fi
-
-    # Find this container/VM by hostname in single pass
-    MATCH=$(echo "$RESULT" | jq -r --arg name "$HOSTNAME" \
-        '.data[] | select(.name == $name) | "\(.node):\(.vmid):\(.type)"' 2>/dev/null | head -1)
-
-    if [[ -z "$MATCH" ]]; then
-        log_error "Could not find container/VM with hostname '$HOSTNAME'"
-        [[ "$VERBOSE" == true ]] && {
-            echo -e "${YELLOW}Available VMs/LXCs:${NC}" >&2
-            echo "$RESULT" | jq -r '.data[] | "  \(.name) (\(.type)) on \(.node)"' >&2
-        }
-        exit $EXIT_NOTFOUND
-    fi
-
-    # Parse the match (format: node:vmid:type)
-    IFS=':' read -r NODE VMID TYPE <<< "$MATCH"
-    debug "whereami" "Found: $HOSTNAME is $TYPE $VMID on node $NODE"
-
-    # Output
-    if [[ "$JSON" == true ]]; then
-        jq -n \
-            --arg hostname "$HOSTNAME" \
-            --arg node "$NODE" \
-            --arg vmid "$VMID" \
-            --arg type "$TYPE" \
-            '{hostname: $hostname, node: $node, vmid: ($vmid | tonumber), type: $type}'
-    elif [[ "$QUIET" == true ]]; then
-        echo "$NODE:$VMID"
+    if [[ "$json" == true ]]; then
+        printf '%s\n' "$location"
+    elif [[ "$quiet" == true ]]; then
+        jq -r '"\(.node):\(.vmid)"' <<< "$location"
     else
-        echo -e "${BOLD}Hostname:${NC}  $HOSTNAME"
-        echo -e "${BOLD}Node:${NC}      $NODE"
-        echo -e "${BOLD}VMID:${NC}      $VMID"
-        echo -e "${BOLD}Type:${NC}      $TYPE"
+        jq -r '"Hostname:  \(.hostname)\nNode:      \(.node)\nVMID:      \(.vmid)\nType:      \(.type)"' <<< "$location"
     fi
-
-    # shellcheck disable=SC2086
-    exit ${EXIT_OK}
 }
 
 # CLI invocation handler - allows running script directly with a function name

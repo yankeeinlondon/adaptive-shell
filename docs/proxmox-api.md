@@ -85,6 +85,13 @@ Once a node is successfully contacted, its cluster membership is cached to `~/.p
 
 ## Usage Examples
 
+### Locate the current guest
+
+Set `PROXMOX_HOST` to a node in the guest's cluster and provide `PVE_API_TOKEN` with `VM.Audit` on that guest. Then source `utils/pve.sh` in your Adaptive Shell session.
+
+- `whereami --quiet` prints `node:vmid`. Use `--json` for the hostname, node, VMID, and guest type.
+- `is_pve_lxc` is a silent predicate. It requires a local LXC, a unique running inventory match, and a local interface MAC present in that container's Proxmox configuration.
+
 ### Getting a List of Containers
 
 ```bash
