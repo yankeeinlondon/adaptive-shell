@@ -150,7 +150,7 @@ spec_packages cargo $(core_util_spec dust)`
 
     it('uses winget IDs on Windows', () => {
       const result = runBootstrap({
-        script: `for t in curl git wget fzf gh eza dust; do spec_packages winget $(core_util_spec "$t"); done`
+        script: `for t in curl git wget fzf gh eza dust jq rg; do spec_packages winget $(core_util_spec "$t"); done`
       })
 
       expect(result.stdout.trim().split('\n')).toEqual([
@@ -160,7 +160,9 @@ spec_packages cargo $(core_util_spec dust)`
         'junegunn.fzf',
         'GitHub.cli',
         'eza-community.eza',
-        'bootandy.dust'
+        'bootandy.dust',
+        'jqlang.jq',
+        'BurntSushi.ripgrep.MSVC'
       ])
     })
 
@@ -435,16 +437,62 @@ _nix_profile_verb`], { cwd: REPO_ROOT, encoding: 'utf-8', env: { ...process.env,
         commands: ['curl', 'git', 'exa', 'cc', 'make']
       })
 
-      expect(result.stdout.trim().split('\n')).toEqual(['wget', 'fzf', 'gh', 'dust'])
+      expect(result.stdout.trim().split('\n')).toEqual(['wget', 'fzf', 'gh', 'dust', 'jq', 'fx', 'rg'])
     })
 
-    it('lists build tools when there is no compiler', () => {
+    it('reports no missing core utilities when only the compiler is absent', () => {
       const result = runBootstrap({
         script: 'missing_core_utils',
-        commands: ['curl', 'git', 'wget', 'fzf', 'gh', 'eza', 'dust', 'make']
+        commands: ['curl', 'git', 'wget', 'fzf', 'gh', 'eza', 'dust', 'jq', 'fx', 'rg', 'make']
       })
 
-      expect(result.stdout.trim()).toBe('build-tools')
+      expect(result.stdout.trim()).toBe('')
+    })
+  })
+
+  describe('fx installation', () => {
+    it.each([
+      { host: 'linux', manager: 'apt-get', asset: 'fx_linux_amd64', binary: 'fx' },
+      { host: 'windows', manager: 'winget', asset: 'fx_windows_amd64.exe', binary: 'fx.exe' }
+    ] as const)('uses an upstream release when the host package manager has no fx package on $host',
+      ({ host, manager, asset, binary }) => {
+        const result = runBootstrap({
+          host,
+          commands: ['curl', manager],
+          script: `
+uname() { [ "$1" = -m ] && echo x86_64; }
+eval "recording_$(declare -f has_command)"
+has_command() {
+  if [ "$1" = fx ]; then [ -x "$HOME/.local/bin/${binary}" ]; else recording_has_command "$@"; fi
+}
+eval "recording_$(declare -f _bootstrap_exec)"
+_bootstrap_exec() {
+  recording__bootstrap_exec "$@" || return
+  case "$1" in mkdir|chmod|mv) command "$@" ;; esac
+}
+install_core_util fx`
+        })
+
+        expect(result.code).toBe(0)
+        expect(result.calls[1]).toContain(`https://github.com/antonmedv/fx/releases/latest/download/${asset}`)
+        expect(result.calls[3]).toContain(`/.local/bin/${binary}`)
+      })
+
+    it('uses the host fx package when it is available', () => {
+      const result = runBootstrap({
+        host: 'mac',
+        commands: ['brew', 'curl'],
+        script: `
+eval "recording_$(declare -f _bootstrap_exec)"
+_bootstrap_exec() {
+  recording__bootstrap_exec "$@" || return
+  [[ "$*" == "brew install fx" ]] && MOCK_COMMANDS+="fx "
+}
+install_core_util fx`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.calls).toEqual(['brew install fx'])
     })
   })
 
@@ -701,10 +749,38 @@ install_ai_agent pi`,
     it('does not ask about core utilities that are all installed', () => {
       const result = runBootstrap({
         script: `confirm() { echo "ASKED: $1"; return 0; }; bootstrap_step_core_utils`,
-        commands: ['curl', 'git', 'wget', 'fzf', 'gh', 'eza', 'dust', 'cc', 'make']
+        commands: ['curl', 'git', 'wget', 'fzf', 'gh', 'eza', 'dust', 'jq', 'fx', 'rg']
       })
 
       expect(result.stdout).not.toContain('ASKED')
+    })
+
+    it('offers build tools separately and respects a decline during Rust setup', () => {
+      const result = runBootstrap({
+        commands: ['cargo', 'apt-get'],
+        script: `
+confirm() { echo "ASKED: $1"; [[ "$1" == "Install cargo-binstall?" ]]; }
+bootstrap_step_build_tools
+bootstrap_step_rust`
+      })
+
+      expect(result.stdout).toBe('ASKED: Install build tools?\nASKED: Install cargo-binstall?\n')
+      expect(result.stderr).toContain('3. Build tools')
+      expect(result.calls).toEqual([])
+    })
+
+    it('reports a pending build tools installation after opening the macOS dialog', () => {
+      const result = runBootstrap({
+        host: 'mac',
+        script: `
+_mac_clt_installed() { return 1; }
+confirm() { return 0; }
+bootstrap_step_build_tools
+echo "TODO: \${BOOTSTRAP_TODO[*]}"`
+      })
+
+      expect(result.calls).toEqual(['xcode-select --install'])
+      expect(result.stdout).toContain('TODO: finish installing Xcode Command Line Tools')
     })
 
     it('installs nothing when the user declines', () => {
@@ -765,6 +841,7 @@ echo "INSTALLED: \${BOOTSTRAP_INSTALLED[*]}"`
     const runUvStep = `
 bootstrap_step_starship() { :; }
 bootstrap_step_shell() { :; }
+bootstrap_step_build_tools() { :; }
 bootstrap_step_core_utils() { :; }
 bootstrap_step_javascript() { :; }
 bootstrap_step_rust() { :; }
@@ -849,6 +926,7 @@ ${runUvStep}`
     const runJavaScriptStep = `
 bootstrap_step_starship() { :; }
 bootstrap_step_shell() { :; }
+bootstrap_step_build_tools() { :; }
 bootstrap_step_core_utils() { :; }
 bootstrap_step_uv() { :; }
 bootstrap_step_rust() { :; }
@@ -1597,7 +1675,7 @@ has_function edit_prompt
       const result = runPromptEdit()
       expect(result.status).toBe(0)
       expect(result.stdout).toContain('PROMPT: Enable Ctrl+X Ctrl+E')
-      expect(result.stderr).toContain('8. Prompt editing')
+      expect(result.stderr).toContain('9. Prompt editing')
       expect(result.stderr).toContain('for this and future interactive shells')
       expect(result.stderr).toMatch(/Cmd\+E (shell binding is ready|uses Bash's edit-and-execute binding)/)
       expect(existsSync(join(home, '.adaptive-prompt-edit'))).toBe(true)
@@ -1605,7 +1683,7 @@ has_function edit_prompt
       const next = runPromptEdit({ offer: false })
       expect(next.status).toBe(0)
       expect(next.stdout).toBe('')
-      expect(next.stderr).not.toContain('8. Prompt editing')
+      expect(next.stderr).not.toContain('9. Prompt editing')
     })
 
     it('skips the offer when zoxide is installed', () => {

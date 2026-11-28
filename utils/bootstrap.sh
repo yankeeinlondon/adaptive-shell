@@ -7,11 +7,12 @@
 #
 #   1. the Starship prompt (and a config showing `user@host`)
 #   2. switching a Bash login shell to zsh or upgrading Bash 3
-#   3. a set of core CLI utilities
-#   4. uv (Python package and project manager)
-#   5. Node.js and npm, plus a separate offer for Bun
-#   6. Rust (via rustup) plus `cargo-binstall`
-#   7. a set of AI agent CLIs (only when `curl` is available)
+#   3. the platform's build tools
+#   4. a set of core CLI utilities
+#   5. uv (Python package and project manager)
+#   6. Node.js and npm, plus a separate offer for Bun
+#   7. Rust (via rustup) plus `cargo-binstall`
+#   8. a set of AI agent CLIs (only when `curl` is available)
 #
 # Everything here is written for bash 3.2+ and runs in a bash child
 # process -- `adaptive.sh` may be sourced from zsh, but the install logic
@@ -48,7 +49,7 @@ source "${UTILS}/detection.sh"
 source "${UTILS}/env.sh"
 
 # The core utilities offered by the bootstrap, in install order.
-BOOTSTRAP_CORE_UTILS=(curl git wget fzf gh eza dust build-tools)
+BOOTSTRAP_CORE_UTILS=(curl git wget fzf gh eza dust jq fx rg)
 
 # The AI agent CLIs offered by the bootstrap, in install order.
 BOOTSTRAP_AI_AGENTS=(claude codex opencode agy pi)
@@ -260,6 +261,18 @@ function core_util_spec() {
             spec=(brew:dust port:dust apt:du-dust dnf:du-dust dnf:dust pacman:dust apk:dust zypper:dust nix:dust
                 winget:bootandy.dust scoop:dust choco:dust cargo:du-dust)
             ;;
+        jq)
+            spec=(brew:jq port:jq apt:jq dnf:jq yum:jq pacman:jq apk:jq zypper:jq nix:jq
+                winget:jqlang.jq scoop:jq choco:jq)
+            ;;
+        fx)
+            spec=(brew:fx port:fx pacman:fx apk:fx nix:fx scoop:fx)
+            ;;
+        rg)
+            spec=(brew:ripgrep port:ripgrep apt:ripgrep dnf:ripgrep yum:ripgrep pacman:ripgrep
+                apk:ripgrep zypper:ripgrep nix:ripgrep winget:BurntSushi.ripgrep.MSVC
+                scoop:ripgrep choco:ripgrep cargo:ripgrep)
+            ;;
         *)
             return 1
             ;;
@@ -277,6 +290,7 @@ function core_util_label() {
         dust) echo "dust (modern du)" ;;
         fzf) echo "fzf (fuzzy finder)" ;;
         gh) echo "gh (GitHub CLI)" ;;
+        rg) echo "ripgrep (rg)" ;;
         build-tools) echo "build tools (C/C++ compiler, make)" ;;
         *) echo "${1:-}" ;;
     esac
@@ -590,6 +604,40 @@ function install_build_tools_for_host() {
     esac
 }
 
+# _install_fx_release
+#
+# Installs the upstream fx binary in the user's PATH when the host package
+# manager does not carry it.
+function _install_fx_release() (
+    has_command "curl" || return 1
+    local platform arch suffix="" tmp
+    local -r bin_dir="${HOME}/.local/bin"
+    if is_windows; then
+        platform=windows
+        suffix=.exe
+    elif is_mac; then
+        platform=darwin
+    elif is_linux; then
+        platform=linux
+    else
+        return 1
+    fi
+    case "$(uname -m)" in
+        x86_64|amd64) arch=amd64 ;;
+        aarch64|arm64) arch=arm64 ;;
+        *) return 1 ;;
+    esac
+
+    logc "    - installing {{BOLD}}{{BLUE}}fx{{RESET}} {{DIM}}(upstream binary){{RESET}}"
+    _bootstrap_exec mkdir -p "${bin_dir}" || return 1
+    tmp="$(mktemp "${bin_dir}/.fx.XXXXXX")" || return 1
+    trap 'rm -f "${tmp}"' EXIT
+    _bootstrap_exec curl --proto '=https' --tlsv1.2 -fsSL -o "${tmp}" \
+        "https://github.com/antonmedv/fx/releases/latest/download/fx_${platform}_${arch}${suffix}" &&
+        _bootstrap_exec chmod +x "${tmp}" &&
+        _bootstrap_exec mv -f "${tmp}" "${bin_dir}/fx${suffix}"
+)
+
 # install_core_util <tool>
 #
 # Installs one of the bootstrap's core utilities.
@@ -605,19 +653,15 @@ function install_core_util() {
         return $?
     fi
 
-    # The Command Line Tools provide git on macOS.
-    if [[ "${tool}" == "git" ]] && is_mac && [[ "$(command -v git 2> /dev/null)" == "/usr/bin/git" ]]; then
-        install_build_tools_for_host
-        return $?
-    fi
-
     local -a spec=()
     local line
     while IFS= read -r line; do
         [ -n "${line}" ] && spec+=("${line}")
     done <<< "$(core_util_spec "${tool}")"
 
-    install_from_spec "$(core_util_label "${tool}")" "${spec[@]}" || return 1
+    if ! install_from_spec "$(core_util_label "${tool}")" "${spec[@]}"; then
+        [[ "${tool}" == "fx" ]] && _install_fx_release || return 1
+    fi
     _bootstrap_refresh_path
     core_util_present "${tool}"
 }
@@ -669,22 +713,23 @@ function _bootstrap_clear_failure() {
 
 # retry_core_utils_with_cargo
 #
-# Once Rust is available, retries the core utilities that have a crate
-# (eza, dust) and are still missing -- e.g. when the distro does not
-# package them.
+# Once Rust is available, retries failed installs for core utilities that
+# have a crate.
 function retry_core_utils_with_cargo() {
     has_command "cargo" || return 0
 
-    local tool crate
-    for tool in eza dust; do
+    local tool crate label
+    for tool in eza dust rg; do
         core_util_present "${tool}" && continue
+        label="$(core_util_label "${tool}")"
+        printf '%s\n' "${BOOTSTRAP_FAILED[@]}" | grep -Fxq "${label}" || continue
         # shellcheck disable=SC2046 # word-splitting the spec list is intended
         crate="$(spec_packages cargo $(core_util_spec "${tool}") | head -n 1)"
         [ -n "${crate}" ] || continue
-        logc "    - retrying {{BOLD}}{{BLUE}}$(core_util_label "${tool}"){{RESET}} with cargo"
+        logc "    - retrying {{BOLD}}{{BLUE}}${label}{{RESET}} with cargo"
         if cargo_install "${crate}" < /dev/null && core_util_present "${tool}"; then
-            BOOTSTRAP_INSTALLED+=("$(core_util_label "${tool}") (cargo)")
-            _bootstrap_clear_failure "$(core_util_label "${tool}")"
+            BOOTSTRAP_INSTALLED+=("${label} (cargo)")
+            _bootstrap_clear_failure "${label}"
         fi
     done
 }
@@ -834,11 +879,12 @@ function install_rust_toolchain() {
     has_command "cargo"
 }
 
-# install_cargo_binstall
+# install_cargo_binstall [--existing-build-tools]
 #
 # Installs `cargo-binstall` with `cargo install`, which compiles it and so
 # needs a C toolchain/linker -- installed first when missing (except on
 # Windows, where the MSVC Build Tools are a separate, multi-GB choice).
+# In bootstrap the toolchain is offered in its own step.
 function install_cargo_binstall() {
     if has_command "cargo-binstall"; then
         return 0
@@ -846,6 +892,10 @@ function install_cargo_binstall() {
     has_command "cargo" || return 1
 
     if ! build_tools_present && ! is_windows; then
+        if [ "${1:-}" = "--existing-build-tools" ]; then
+            logc "    - compiling {{BOLD}}cargo-binstall{{RESET}} requires the build tools"
+            return 1
+        fi
         logc "    - {{DIM}}compiling cargo-binstall needs a C toolchain; installing build tools first{{RESET}}"
         install_build_tools_for_host || return 1
     fi
@@ -1734,11 +1784,38 @@ function bootstrap_step_shell() {
     bootstrap_step_bash "${1:-}" "${current}"
 }
 
+# bootstrap_step_build_tools
+#
+# Step 3: offers the host toolchain before utilities that may need it.
+function bootstrap_step_build_tools() {
+    logc "\n{{BOLD}}3. Build tools{{RESET}}"
+    if build_tools_present; then
+        logc "    - the build tools are already installed"
+        return 0
+    fi
+
+    logc "    - the build tools are missing"
+    confirm "Install build tools?" || return 0
+    if install_build_tools_for_host; then
+        _bootstrap_refresh_path
+        if build_tools_present; then
+            BOOTSTRAP_INSTALLED+=("Build tools")
+        elif is_mac; then
+            BOOTSTRAP_TODO+=("finish installing Xcode Command Line Tools")
+        else
+            logc "    - could not find the build tools after installation"
+            BOOTSTRAP_FAILED+=("Build tools")
+        fi
+    else
+        BOOTSTRAP_FAILED+=("Build tools")
+    fi
+}
+
 # bootstrap_step_core_utils
 #
-# Step 3: offers to install the missing core utilities.
+# Step 4: offers to install the missing core utilities.
 function bootstrap_step_core_utils() {
-    logc "\n{{BOLD}}3. Core utilities{{RESET}}"
+    logc "\n{{BOLD}}4. Core utilities{{RESET}}"
 
     local -a missing=()
     local line
@@ -1760,9 +1837,9 @@ function bootstrap_step_core_utils() {
 
 # bootstrap_step_uv
 #
-# Step 4: offers to install uv when it is missing.
+# Step 5: offers to install uv when it is missing.
 function bootstrap_step_uv() {
-    logc "\n{{BOLD}}4. Python package manager{{RESET}}"
+    logc "\n{{BOLD}}5. Python package manager{{RESET}}"
 
     if has_command "uv"; then
         logc "    - {{BOLD}}uv{{RESET}} is already installed"
@@ -1815,9 +1892,9 @@ function bootstrap_offer_node_and_npm() {
 
 # bootstrap_step_javascript
 #
-# Step 5: checks Node.js and npm together and offers Bun separately.
+# Step 6: checks Node.js and npm together and offers Bun separately.
 function bootstrap_step_javascript() {
-    logc "\n{{BOLD}}5. JavaScript{{RESET}}"
+    logc "\n{{BOLD}}6. JavaScript{{RESET}}"
     bootstrap_offer_node_and_npm
 
     if has_command "bun"; then
@@ -1837,9 +1914,9 @@ function bootstrap_step_javascript() {
 
 # bootstrap_step_rust
 #
-# Step 6: offers to install Rust and cargo-binstall.
+# Step 7: offers to install Rust and cargo-binstall.
 function bootstrap_step_rust() {
-    logc "\n{{BOLD}}6. Rust{{RESET}}"
+    logc "\n{{BOLD}}7. Rust{{RESET}}"
 
     if has_command "cargo" && has_command "cargo-binstall"; then
         logc "    - {{BOLD}}Rust{{RESET}} and {{BOLD}}cargo-binstall{{RESET}} are already installed"
@@ -1864,7 +1941,7 @@ function bootstrap_step_rust() {
         fi
     fi
 
-    if install_cargo_binstall; then
+    if install_cargo_binstall --existing-build-tools; then
         BOOTSTRAP_INSTALLED+=("cargo-binstall")
     else
         BOOTSTRAP_FAILED+=("cargo-binstall")
@@ -1875,10 +1952,10 @@ function bootstrap_step_rust() {
 
 # bootstrap_step_ai_agents
 #
-# Step 7: offers to install the missing AI agent CLIs. Skipped when
+# Step 8: offers to install the missing AI agent CLIs. Skipped when
 # `curl` is not installed.
 function bootstrap_step_ai_agents() {
-    logc "\n{{BOLD}}7. AI agents{{RESET}}"
+    logc "\n{{BOLD}}8. AI agents{{RESET}}"
 
     if ! has_command "curl"; then
         logc "    - {{DIM}}skipped: the agent installers need {{BOLD}}curl{{RESET}}{{DIM}}, which is not installed{{RESET}}"
@@ -1905,9 +1982,9 @@ function bootstrap_step_ai_agents() {
 
 # adaptive_bootstrap_run [running_bash_version]
 #
-# Runs the interactive first-run setup for Starship, the login shell, core
-# utilities, uv, JavaScript, Rust and AI agents. Returns non-zero when a
-# requested step fails.
+# Runs the interactive first-run setup for Starship, the login shell,
+# build tools, core utilities, uv, JavaScript, Rust and AI agents. Returns
+# non-zero when a requested step fails.
 function adaptive_bootstrap_run() {
     local where
     where="$(os)"
@@ -1924,6 +2001,7 @@ function adaptive_bootstrap_run() {
 
     bootstrap_step_starship
     bootstrap_step_shell "${1-${BASH_VERSION}}"
+    bootstrap_step_build_tools
     bootstrap_step_core_utils
     bootstrap_step_uv
     bootstrap_step_javascript

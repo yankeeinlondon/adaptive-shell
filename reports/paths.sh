@@ -69,6 +69,13 @@ function paths_for_env() {
         paths+=("Node.js" "$(has_path "${node_dir}")" "${node_dir}")
     fi
 
+    if [ -n "${LOCALAPPDATA:-}" ] && has_command "cygpath" && is_windows; then
+        local winget_dir
+        if winget_dir="$(cygpath -u "${LOCALAPPDATA}/Microsoft/WinGet/Links")" && [ -d "${winget_dir}" ]; then
+            paths+=("WinGet Links" "$(has_path "${winget_dir}")" "${winget_dir}")
+        fi
+    fi
+
     if dir_exists "${HOME}/.nix-profile/bin"; then
         paths+=("Nix" "$(has_path "${HOME}/.nix-profile/bin")" "${HOME}/.nix-profile/bin")
     fi

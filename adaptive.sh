@@ -106,7 +106,7 @@ function _adaptive_prompt_edit() {
         return
     fi
 
-    logc "\n{{BOLD}}8. Prompt editing{{RESET}}"
+    logc "\n{{BOLD}}9. Prompt editing{{RESET}}"
     if [[ "$-" != *i* ]]; then
         logc "    - skipped because prompt editing requires an interactive shell"
         return 0
@@ -177,9 +177,9 @@ function _adaptive_report_cmd_e() {
 # adaptive_bootstrap [--first-run]
 #
 # Runs the host setup from utils/bootstrap.sh: asks, in turn, whether to
-# install Starship, switch a bash login shell to zsh or upgrade Bash 3, the core
-# utilities, uv, Node.js and npm, Bun, Rust and the AI agent CLIs, and enable
-# prompt editing.
+# install Starship, switch a bash login shell to zsh or upgrade Bash 3, the
+# build tools, core utilities, uv, Node.js and npm, Bun, Rust and the AI agent
+# CLIs, and enable prompt editing.
 #
 # With `--first-run` (how adaptive_setup calls it) it runs at most once
 # per host -- `~/.adaptive-initialized` records that it has run. Called
