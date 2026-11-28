@@ -1,46 +1,61 @@
-# CLAUDE.md
+# Adaptive Shell agent guide
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+`AGENTS.md` links to this file, which provides shared guidance for agents working in this repository.
 
 ## Repository Overview
 
-This is a collection of shared shell scripts that provide utilities for system configuration, environment setup, and shell enhancements across macOS and Linux (particularly Debian) systems. The scripts are designed to be sourced from `~/.config/sh/`.
+Adaptive Shell provides system configuration, environment setup, and shell utilities for macOS, Linux, and Windows Git Bash. Source `~/.config/sh/adaptive.sh` from a Bash or zsh startup file.
 
 ## Core Architecture
 
 ### Script Dependencies
 
-The scripts follow a hierarchical dependency structure:
-
-- **color.sh**: Base color definitions - no dependencies
-- **typeof.sh**: Type checking utilities - no dependencies
-- **os.sh**: OS detection - imports color.sh
-- **utils.sh**: Core utilities - imports color.sh, os.sh, typeof.sh
-- **adaptive.sh**: Main entry point - orchestrates loading of other scripts based on detected environment and is intended to be _sourced_ from a user's `.bashrc`, `.zshrc`, etc.
+- [adaptive.sh](adaptive.sh) resolves and exports `ADAPTIVE_SHELL`, loads utilities and reports, discovers executable paths, and sets up aliases and completions in the caller's shell.
+- [utils.sh](utils.sh) loads the shared modules under `utils/`, including color, logging, type checking, text, filesystem, OS, and command detection helpers.
+- [utils/detection.sh](utils/detection.sh) implements cross-shell command detection and loads [utils/os.sh](utils/os.sh) for OS and distro probes.
 
 ### Key Modules
 
-- **adaptive.sh**: Main initialization script that sources other modules and sets up completions
-- **utils/bootstrap.sh**: First-run host setup, triggered once per host from `adaptive.sh` (marker `~/.adaptive-initialized`; re-run with `adaptive_bootstrap`). Asks in turn whether to install Starship (+ `resources/starship.toml`), switch a bash login shell to zsh, core utilities, Rust + cargo-binstall, and AI agent CLIs, across macOS/Linux distros/NixOS/Windows (Git Bash). All host-changing commands go through `_bootstrap_exec` so tests can record them — see `tests/unit/bootstrap.test.ts`
-- **utils.sh**: Extensive utility functions for file operations, string manipulation, system detection
-- **aliases.sh**: Dynamic alias generation based on available commands (kubectl, nvim, lazygit, eza/exa)
-- **initialize.sh**: System initialization for Debian systems (package installation, tool setup)
-- **proxmox.sh**: Proxmox VE API integration utilities
-- **build.sh**: Source compilation scripts (e.g., neovim from source)
+- [utils/bootstrap.sh](utils/bootstrap.sh) runs the interactive host setup in a Bash child process.
+- [reports/paths.sh](reports/paths.sh) discovers common executable directories. [utils/env.sh](utils/env.sh) gives Adaptive-managed editor binaries precedence in both the child and caller shells.
+- [reports/aliases.sh](reports/aliases.sh) generates aliases from available commands such as `kubectl`, `nvim`, `lazygit`, and `eza` or `exa`.
+- [utils/install.sh](utils/install.sh) contains standalone installers and the `compile_neovim` source-build helper. [programs/initialize.sh](programs/initialize.sh) provides system initialization and package setup.
+- [utils/proxmox-api.sh](utils/proxmox-api.sh) and [utils/proxmox-utils.sh](utils/proxmox-utils.sh) provide Proxmox VE helpers.
+
+## Host bootstrap
+
+`adaptive.sh` offers setup on the first interactive startup with a terminal and records the run in `~/.adaptive-initialized`. Run `adaptive_bootstrap` manually to revisit the offers. Platform-specific install paths cover macOS, Linux distributions including NixOS, and Windows Git Bash.
+
+1. **Starship prompt.** Offer installation before checking the prompt format. The optional `username@hostname` format uses bold names in distinct colors and a dim `@` in the hostname color. An existing two-color prompt keeps its colors when restyled. Fresh configs use [resources/starship.toml](resources/starship.toml).
+2. **Shell.** Offer to switch a Bash login shell to zsh or upgrade Bash 3.
+3. **Build tools.** Offer the host compiler and linker as a separate choice. On macOS, opening the Xcode Command Line Tools dialog leaves a follow-up to finish the installation.
+4. **Core utilities.** Offer missing `curl`, `git`, `wget`, `fzf`, `gh`, `eza`, `dust`, `jq`, `fx`, and ripgrep (`rg`). An existing `exa` satisfies the `eza` check. `fx` can fall back to an upstream release binary.
+5. **Python.** Check and offer `uv`.
+6. **JavaScript.** Check Node.js and npm individually and offer the missing tools together. Bun has its own offer.
+7. **Rust.** Offer Rust or the missing `cargo-binstall`. An accepted `cargo-binstall` install updates stable Rust and Cargo, then builds with `rustup run stable cargo`. This step relies on the previously offered build tools.
+8. **Neovim.** Warn when the active `nvim` is older than v0.12.0 and offer a stable upgrade or a fresh install. Prefer upstream archives where supported, verify the new binary before activating it, and give it PATH precedence. Offer tree-hugger (`hug`) when missing, including on hosts with modern Neovim. Its tagged source build uses Cargo.
+9. **AI agents.** Offer the missing Claude Code, Codex, OpenCode, Antigravity, and Pi CLIs when `curl` is available.
+10. **Prompt editing.** Offer Ctrl+X Ctrl+E in the interactive caller shell and store acceptance in `~/.adaptive-prompt-edit`. The offer is skipped when `edit_prompt` is already available or `zoxide` is installed.
+
+Managed Neovim releases and tree-hugger installs live under `~/.local/share/adaptive/`. `use_adaptive_editor_paths` activates them during startup and refreshes PATH in the caller after a manual bootstrap.
+
+The Bash child reports installs, failures, and follow-ups under `Installed`, `Failed`, and `To do`. Indent status bullets under numbered sections by four spaces. Route host-changing installer commands through `_bootstrap_exec` so [bootstrap tests](tests/unit/bootstrap.test.ts) can record calls and mock failures.
 
 ## Static Analysis
 
-The repository includes powerful static analysis capabilities via `static.sh`:
+Use `static.sh` to inspect shell functions.
 
 ```bash
-# Analyze functions in a directory/file
-./static.sh <path>
+# Get a JSON function summary for a file or directory
+./static.sh ./utils
 
-# Get JSON output of all functions (used by reports/fns.sh)
-bash_functions_summary <path>
+# Use the same function from a Bash session
+source ./static.sh
+bash_functions_summary ./utils/logging.sh
 ```
 
-The static analysis extracts:
+The summary includes the following fields and findings.
+
 - Function names, arguments, descriptions from comment blocks
 - File locations and line ranges
 - Duplicate function detection
@@ -59,10 +74,10 @@ source ~/.config/sh/adaptive.sh
 ./reports/fns.sh "*debug*"     # functions containing "debug"
 
 # Test color utilities
-./tests/color.sh
+./tests/demos/color-demo.sh
 
 # Initialize a Debian system with standard tools
-./initialize.sh
+./programs/initialize.sh
 ```
 
 ## Code Conventions
@@ -89,14 +104,15 @@ function function_name() {
 }
 ```
 
-The static analysis tool extracts:
+The static analysis tool extracts the function signature and description.
+
 - First line matching function name becomes the arguments specification
 - Remaining lines become the description
 - Empty line after first line is automatically stripped
 
 ### Variable Conventions
 
-- Script directory references: `SCRIPT_DIR="${HOME}/.config/sh"`
+- Use `ADAPTIVE_SHELL` and the existing `ROOT` and `UTILS` variables for script paths.
 - Color variables from color.sh: `${BOLD}`, `${RESET}`, `${RED}`, etc.
 - Use utility functions like `is_empty`, `not_empty`, `contains`, `starts_with` for string operations
 
@@ -112,7 +128,8 @@ The repository uses two functions for detecting commands and functions:
 | `has_command` | ✓ | ✓ | ✗ |
 | `has_function` | ✗ | ✗ | ✓ |
 
-**Shell Compatibility:** These functions use shell-specific detection methods:
+The detection methods depend on the shell.
+
 - Bash: `type -P` (executables) and `type -t` (type classification)
 - Zsh: `whence -p` (executables) and `whence -w` (type classification)
 
@@ -126,7 +143,7 @@ if ! has_command "cargo"; then
     function cargo() {
         logc "Rust is not installed."
         if confirm "Install now?"; then
-            install_rust && ( unset -f cargo )
+            install_rust && unset -f cargo
         fi
     }
 fi
@@ -136,8 +153,8 @@ This pattern works because `has_command "cargo"` returns false for the wrapper f
 
 ### Shell Compatibility
 
-- Scripts target bash but include compatibility checks for zsh/fish
-- Only use bash syntax for Bash 3.x
+- Keep bootstrap and shell startup code compatible with Bash 3.2. Code sourced by `adaptive.sh` also needs to work in zsh.
+- Check a standalone script's shell requirements before running it. For example, `reports/fns.sh` uses Bash 4 associative arrays.
 - You should not assume the availability of tools outside of bash (e.g., ripgrep, etc.)
   - If you want to use these tools always create a function which abstracts the functionality and make sure that this function has a fallback or at least a graceful error message
 - Use `get_shell()` to detect current shell
@@ -145,7 +162,8 @@ This pattern works because `has_command "cargo"` returns false for the wrapper f
 
 ### Color Utilities
 
-The `utils/color.sh` module provides extensive RGB-based colorization:
+The `utils/color.sh` module provides RGB colorization and ANSI styles.
+
 
 - Use `setup_colors` to initialize standard ANSI color variables (`${RED}`, `${BOLD}`, etc.)
 - Use `rgb_text "R G B" "text"` for custom RGB foreground colors
@@ -159,27 +177,31 @@ The `utils/color.sh` module provides extensive RGB-based colorization:
 
 ### Testing
 
-This repository uses a hybrid testing approach:
+The repository uses Vitest for automated tests and shell scripts for visual demos.
 
-**Automated Tests (Vitest)**:
+#### Automated tests
+
 ```bash
 pnpm test                  # Run all tests
 pnpm test:watch            # Run in watch mode
 pnpm test:coverage         # Generate coverage report
-pnpm test tests/text.test.ts  # Run specific test file
+pnpm test tests/unit/text.test.ts       # Run a specific test file
+pnpm test tests/unit/bootstrap.test.ts  # Run bootstrap tests
 ```
 
-**Visual Demos (Bash)**:
+#### Visual demos
+
 ```bash
 ./tests/demos/color-demo.sh    # Interactive color demonstrations
 ```
 
-**Test Structure**:
-- `tests/*.test.ts` - Automated TypeScript tests using Vitest
+#### Test structure
+
+- `tests/unit/` holds the main Vitest suite, with helper tests under `tests/helpers/`.
 - `tests/demos/*-demo.sh` - Visual demonstration scripts
 - `tests/helpers/` - Test framework and utilities
 
-**Writing Tests (Modern Approach)**:
+#### Writing tests
 
 The repository uses a custom test framework with `sourceScript()` and Vitest custom matchers:
 
@@ -195,16 +217,17 @@ expect(api).toReturn('hello')      // Exact stdout match
 expect(api).toContainInStdOut('ell')  // Stdout contains substring
 
 // Test failure cases
-const failApi = sourceScript('./utils.sh')('some_fn')('arg')
+const failApi = sourceScript('./utils/text.sh')('contains')('foo', 'hello world')
 expect(failApi).toFail()           // Non-zero exit code
-expect(failApi).toFail(42)         // Specific exit code
+expect(failApi).toFail(1)          // Specific exit code
 
 // Access result properties directly
 expect(api.result.stdout).toBe('hello')
 expect(api.result.code).toBe(0)
 ```
 
-**Available Custom Matchers**:
+#### Custom matchers
+
 - `.toBeSuccessful()` - Assert exit code 0
 - `.toFail(code?)` - Assert non-zero exit code (optional: specific code)
 - `.toReturn(expected)` - Assert exact stdout match
@@ -214,69 +237,40 @@ expect(api.result.code).toBe(0)
 - `.toReturnStdErrTrimmed(expected)` - Assert trimmed stderr match
 - `.toContainInStdErr(substring)` - Assert stderr contains string
 
-**Limitations**:
+#### Shell test helpers
 
-The `sourceScript()` framework is designed for calling individual functions with parameters.
-It cannot handle:
-- Multi-step bash scripts with state setup (e.g., `var="x" && func $var`)
-- Bash array initialization and reference passing
-- Piping data to stdin
-- Environment variable state between calls
+Use `sourceScript()` for an individual function call and pass its initial environment through the options when needed. Use `runInShell()` for a multi-step script, including setup, arrays, pipelines, or Bash and zsh comparisons. Legacy tests also use `sourcedBash()` and `bashExitCode()`.
 
-For tests requiring these capabilities, use the deprecated helpers:
 ```typescript
-import { bashExitCode, sourcedBash } from "../helpers"
+import { runInShell } from "../helpers"
 
-const exitCode = bashExitCode('source ./utils.sh && arr=("a" "b") && func arr')
+const result = runInShell('zsh', 'source ./utils/detection.sh && has_command printf')
+expect(result.code).toBe(0)
 ```
 
 See `tests/CUSTOM_MATCHERS.md` and `tests/README.md` for comprehensive testing guides.
 
-**Mocking External Commands**:
+#### Mocking external commands
 
-For testing functions that call external commands (package managers, system tools), use the mock infrastructure in `tests/helpers/install-mocks.sh`. This allows testing install logic without actually installing anything.
+For tests of `utils/install.sh`, source [tests/helpers/install-mocks.sh](tests/helpers/install-mocks.sh) after the installer to override its package managers. For bootstrap tests, use the temporary home and `_bootstrap_exec` recorder in [tests/unit/bootstrap.test.ts](tests/unit/bootstrap.test.ts).
 
-```typescript
-import { execSync } from 'child_process'
-
-function runWithMocks(options: {
-  availableCommands: string[]    // Commands that appear "installed"
-  existingPackages: string[]     // Packages that "exist" (format: "manager:pkg")
-  script: string                 // The bash script to run
-}): { calls: string[]; exitCode: number } {
-  // Source install.sh first, THEN mocks to override functions
-  const fullScript = `
-source utils/install.sh
-source tests/helpers/install-mocks.sh
-mock_available_commands ${options.availableCommands.map(c => `"${c}"`).join(' ')}
-mock_package_exists ${options.existingPackages.map(p => `"${p}"`).join(' ')}
-${options.script}
-# ... capture calls and exit code
-`
-  // Execute and parse results
-}
-
-// Example test
-it('should prefer brew over port', () => {
-  const result = runWithMocks({
-    availableCommands: ['brew', 'port'],
-    existingPackages: ['brew:jq'],
-    script: 'install_on_macos jq'
-  })
-  expect(result.calls.some(c => c.startsWith('brew:install'))).toBe(true)
-})
+```bash
+source ./utils/install.sh
+source ./tests/helpers/install-mocks.sh
+mock_available_commands brew port
+mock_package_exists brew:jq
+install_on_macos jq
+get_mock_calls brew:install
 ```
 
-**Mock Infrastructure Features**:
+The installation mocks expose these helpers.
+
 - `mock_available_commands "cmd1" "cmd2"` - Set which commands `has_command` returns true for
 - `mock_package_exists "brew:jq" "apt:vim"` - Set which packages "exist" in which managers
 - `mock_install_succeeds "brew:jq"` - Control which installs succeed (all succeed by default)
 - `reset_mocks` - Clear all mock state
 - `MOCK_CALLS` array - Records all mock function calls for verification
 
-**Supported Mocked Commands**:
-- Package managers: `brew`, `port`, `fink`, `apt`, `nala`, `dnf`, `yum`, `apk`, `pacman`, `yay`, `paru`
-- Language tools: `nix-env`, `cargo`
-- Utility overrides: `has_command`, `logc`, `SUDO`
+The mock file covers macOS, Linux, and Windows package managers as well as language tools such as `cargo`, `npm`, `uv`, and `bun`. See its function definitions for the commands and subcommands it implements.
 
-**Important Limitation**: Commands piped to other commands (e.g., `nix-env -qa pkg | grep`) run in subshells and cannot record mock calls. Test install commands (not piped) rather than query commands when verifying behavior.
+A mock on the left side of a Bash pipeline runs in a subshell. For example, a call from `nix-env -qa pkg | grep` cannot update the parent shell's `MOCK_CALLS` array. Assert against recorded install commands and verify package queries through their effects on the install path.
