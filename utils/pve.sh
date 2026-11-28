@@ -99,7 +99,7 @@ function about_container() {
             message="{{BOLD}}LXC{{RESET}} container"
         fi
     elif is_kvm_vm; then
-        if is_pve_container; then
+        if is_pve_vm; then
             message="{{BOLD}}Proxmox VM{{RESET}}"
         else
             message="{{BOLD}}KVM/QEMU VM{{RESET}}"
@@ -131,22 +131,28 @@ function _pve_local_macs() (
     done
 )
 
-# _pve_lxc_mac_matches <host> <token> <location-json>
+# _pve_guest_mac_matches <host> <token> <type> <location-json>
 #
-# Check local interface addresses against the running container's current config.
-function _pve_lxc_mac_matches() {
-    local -r api_host="$1" token="$2" location="$3"
+# Check local interface addresses against the running guest's current config.
+function _pve_guest_mac_matches() {
+    local -r api_host="$1" token="$2" guest_type="$3" location="$4"
     local macs config_path config
 
     macs="$(_pve_local_macs)" && [[ -n "$macs" ]] || return 1
-    config_path="$(jq -r '"/nodes/\(.node)/lxc/\(.vmid)/config?current=1"' <<< "$location")" || return 1
+    config_path="$(jq -r '"/nodes/\(.node)/\(.type)/\(.vmid)/config?current=1"' <<< "$location")" || return 1
     config="$(_pve_http_get "$api_host" "$PROXMOX_API_PORT" "$config_path" "$token")" || return 1
 
-    jq -e --arg macs "$macs" '
+    jq -e --arg macs "$macs" --arg guest_type "$guest_type" '
+        def configured_mac:
+            if $guest_type == "lxc" then
+                select(startswith("hwaddr=")) | ltrimstr("hwaddr=")
+            else
+                # QEMU netN properties encode the MAC as macaddr= or a NIC model alias.
+                capture("^[^=]+=(?<mac>([0-9a-f]{2}:){5}[0-9a-f]{2})$").mac
+            end;
         ($macs | ascii_downcase | split("\n")) as $local
         | any(.data | to_entries[] | select(.key | test("^net[0-9]+$"))
-            | .value | strings | split(",")[]
-            | select(startswith("hwaddr=")) | ltrimstr("hwaddr=") | ascii_downcase;
+            | .value | strings | ascii_downcase | split(",")[] | configured_mac;
             . as $mac | ($local | index($mac)) != null)
     ' <<< "$config" >/dev/null
 }
@@ -154,7 +160,7 @@ function _pve_lxc_mac_matches() {
 # _pve_guest_location [type] [verbose] [verify-mac]
 #
 # Return the unique Proxmox inventory match for the local hostname as JSON.
-# When verify-mac is true, require a running LXC with a matching local interface.
+# When verify-mac is true, require a running guest with a matching local interface.
 function _pve_guest_location() {
     local -r guest_type="${1:-}" verbose="${2:-false}" verify_mac="${3:-false}"
     local token guest_hostname api_host result matches='' location
@@ -219,7 +225,7 @@ function _pve_guest_location() {
     esac
 
     location="$(jq -c '.[0]' <<< "$matches")" || return "$EXIT_API"
-    if [[ "$verify_mac" == true ]] && ! _pve_lxc_mac_matches "$api_host" "$token" "$location"; then
+    if [[ "$verify_mac" == true ]] && ! _pve_guest_mac_matches "$api_host" "$token" "$guest_type" "$location"; then
         return "$EXIT_NOTFOUND"
     fi
     printf '%s\n' "$location"

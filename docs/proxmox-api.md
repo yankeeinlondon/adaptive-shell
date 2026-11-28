@@ -91,6 +91,7 @@ Set `PROXMOX_HOST` to a node in the guest's cluster and provide `PVE_API_TOKEN` 
 
 - `whereami --quiet` prints `node:vmid`. Use `--json` for the hostname, node, VMID, and guest type.
 - `is_pve_lxc` is a silent predicate. It requires a local LXC, a unique running inventory match, and a local interface MAC present in that container's Proxmox configuration.
+- `is_pve_vm` is the corresponding predicate for a Linux QEMU/KVM guest managed directly by Proxmox. The guest hostname must match the VM name in Proxmox, and a local interface MAC must match the running VM's configuration.
 
 ### Getting a List of Containers
 

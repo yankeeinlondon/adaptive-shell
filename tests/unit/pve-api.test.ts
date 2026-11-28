@@ -12,6 +12,7 @@ const guestLookupEnvironment = {
         { ...guest, type: 'qemu', vmid: 102 },
     ] }),
     PVE_GUEST_CONFIG: JSON.stringify({ data: { net0: 'name=eth0,bridge=vmbr0,hwaddr=AA:BB:CC:DD:EE:FF' } }),
+    PVE_VM_CONFIG: JSON.stringify({ data: { net0: 'virtio=AA:BB:CC:DD:EE:FF,bridge=vmbr0' } }),
 }
 const guestLookupSetup = `
     source ./utils/pve.sh
@@ -31,6 +32,7 @@ const guestLookupSetup = `
         case "$url" in
             'https://pve.example:8443/api2/json/cluster/resources?type=vm') printf '%s\\n' "$PVE_INVENTORY" ;;
             'https://pve.example:8443/api2/json/nodes/pve02/lxc/101/config?current=1') printf '%s\\n' "$PVE_GUEST_CONFIG" ;;
+            'https://pve.example:8443/api2/json/nodes/pve02/qemu/102/config?current=1') printf '%s\\n' "$PVE_VM_CONFIG" ;;
             *) return 22 ;;
         esac
     }
@@ -76,6 +78,42 @@ describe('Proxmox VE utilities - API Functions', () => {
                 ...guestLookupEnvironment,
                 PVE_GUEST_CONFIG: JSON.stringify({ data: { net0: 'name=eth0,hwaddr=00:11:22:33:44:55' } }),
             } })
+
+            expect(result).toMatchObject({ code: 1, stdout: '', stderr: '' })
+        })
+    })
+
+    describe('is_pve_vm()', () => {
+        const vmSetup = `${guestLookupSetup}
+            is_lxc() { return 1; }
+            is_docker() { return 1; }
+            is_kvm_vm() { return 0; }
+            systemd-detect-virt() { return 1; }
+        `
+
+        it.each(['bash', 'zsh'] as const)('matches a running QEMU guest and its NIC MAC in %s', shell => {
+            const result = runInShell(shell, `${vmSetup}\nis_pve_vm`, { env: guestLookupEnvironment })
+
+            expect(result).toMatchObject({ code: 0, stdout: '', stderr: '' })
+        })
+
+        it.each([
+            ['model=virtio,macaddr=AA:BB:CC:DD:EE:FF,bridge=vmbr0', 0],
+            ['virtio=00:11:22:33:44:55,bridge=vmbr0', 1],
+        ])('checks the MAC in %s', (net0, code) => {
+            const result = runInShell('bash', `${vmSetup}\nis_pve_vm`, { env: {
+                ...guestLookupEnvironment,
+                PVE_VM_CONFIG: JSON.stringify({ data: { net0 } }),
+            } })
+
+            expect(result).toMatchObject({ code, stdout: '', stderr: '' })
+        })
+
+        it('rejects an LXC even when the underlying machine is a matching QEMU guest', () => {
+            const result = runInShell('bash', `${vmSetup}
+                is_lxc() { return 0; }
+                is_pve_vm
+            `, { env: guestLookupEnvironment })
 
             expect(result).toMatchObject({ code: 1, stdout: '', stderr: '' })
         })

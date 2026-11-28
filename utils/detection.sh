@@ -73,7 +73,7 @@ function is_root_user() {
 # is_pve_container
 #
 # Check for an LXC or KVM guest with locally configured Proxmox API credentials.
-# Use is_pve_lxc for an API-backed check of the LXC's placement.
+# Use is_pve_lxc or is_pve_vm for an API-backed placement check.
 function is_pve_container() {
     source "${UTILS}/pve.sh"
     # A guest can be managed by Proxmox when it uses LXC or KVM.
@@ -142,18 +142,62 @@ is_nushell()   { [[ "$(get_shell)" == "nu" ]]; }
 # based shell.)
 is_xonsh(){ [[ "$(get_shell)" == "xonsh" ]]; }
 
-# is_docker()
+# is_docker_container
 #
-# Check for Docker container (Linux only)
-is_docker() {
-    # These checks only apply to Linux
+# Check whether the current Linux environment is a Docker container.
+function is_docker_container() {
     [[ "$(uname -s)" != "Linux" ]] && return 1
 
-    # Check common Docker indicators
-    if [ -f /.dockerenv ] ||
-       { [ -f /proc/1/cgroup ] && grep -qi "docker\|kubepods" /proc/1/cgroup; }; then
-        return 0
+    local container_type
+    if has_command systemd-detect-virt &&
+        container_type="$(systemd-detect-virt --container 2>/dev/null)"; then
+        [[ "$container_type" == docker ]]
+        return $?
     fi
+
+    [[ -f /.dockerenv ]] || grep -qiE \
+        '(^|[:/])(docker/[0-9a-f]{12,64}|docker-[0-9a-f]{12,64}[.]scope)(/|$)' \
+        /proc/1/cgroup /proc/self/cgroup 2>/dev/null
+}
+
+# is_docker
+#
+# Compatibility alias for is_docker_container.
+function is_docker() {
+    is_docker_container
+}
+
+# is_docker_host
+#
+# Check whether Docker Engine responds through a local socket or Windows named pipe.
+function is_docker_host() {
+    has_command docker || return 1
+
+    local context_endpoint endpoint components runtime_dir
+    local -a endpoints
+    context_endpoint="$(command docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null)" || context_endpoint=''
+
+    if is_windows; then
+        endpoints=( 'npipe:////./pipe/docker_engine' )
+    else
+        runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+        endpoints=( 'unix:///var/run/docker.sock' "unix://${runtime_dir}/docker.sock"
+            "unix://${HOME}/.docker/run/docker.sock" "unix://${HOME}/.docker/desktop/docker.sock" )
+    fi
+
+    for endpoint in "${DOCKER_HOST:-}" "$context_endpoint" "${endpoints[@]}"; do
+        case "$endpoint" in
+            unix:///*) [[ -S "${endpoint#unix://}" ]] || continue ;;
+            npipe:////./pipe/*) ;;
+            *) continue ;;
+        esac
+        if components="$(DOCKER_HOST='' DOCKER_CONTEXT='' DOCKER_TLS='' DOCKER_TLS_VERIFY='' \
+            MSYS2_ARG_CONV_EXCL=npipe: command docker --host "$endpoint" version \
+            --format '{{range .Server.Components}}{{println .Name}}{{end}}' 2>/dev/null)" &&
+            printf '%s\n' "$components" | grep -qx Engine; then
+            return 0
+        fi
+    done
     return 1
 }
 
@@ -236,6 +280,21 @@ is_kvm_vm() {
     fi
 
     return 1
+}
+
+# is_pve_vm
+#
+# Check whether this Linux QEMU/KVM guest matches a running Proxmox VM.
+# Requires API access and an interface MAC that matches the VM configuration.
+function is_pve_vm() {
+    is_kvm_vm || return 1
+    if is_lxc || is_docker ||
+        { has_command systemd-detect-virt && systemd-detect-virt --container --quiet 2>/dev/null; }; then
+        return 1
+    fi
+
+    source "${UTILS}/pve.sh" >/dev/null 2>&1 || return 1
+    _pve_guest_location qemu false true >/dev/null 2>&1 || return 1
 }
 
 # using_bash_3

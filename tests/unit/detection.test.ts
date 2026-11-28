@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
-import { mkdirSync, rmSync, existsSync, writeFileSync, readFileSync, chmodSync } from 'fs'
-import { join } from 'path'
+import { mkdirSync, mkdtempSync, rmSync, existsSync, writeFileSync, readFileSync, chmodSync } from 'fs'
+import { delimiter, join } from 'path'
+import { tmpdir } from 'os'
 import { execSync } from 'child_process'
 import { sourceScript, bashExitCode, runInShell, runInBothShells, isShellAvailable } from "../helpers"
 
@@ -124,6 +125,66 @@ describe('detection utilities', () => {
       const api = sourceScript('./utils/detection.sh')('is_docker')()
       // Should return either 0 (is docker) or 1 (not docker), not an error
       expect([0, 1]).toContain(api.result.code)
+    })
+  })
+
+  describe('is_docker_container()', () => {
+    it.each([['docker', 0], ['podman', 1], ['lxc', 1]])('classifies the %s runtime', (runtime, code) => {
+      const result = runInShell('bash', `
+        source ./utils/detection.sh
+        uname() { printf '%s\\n' Linux; }
+        has_command() { [[ "$1" == systemd-detect-virt ]]; }
+        systemd-detect-virt() { printf '%s\\n' "$TEST_CONTAINER_RUNTIME"; }
+        is_docker_container
+      `, { env: { TEST_CONTAINER_RUNTIME: runtime } })
+
+      expect(result).toMatchObject({ code, stdout: '', stderr: '' })
+    })
+  })
+
+  describe('is_docker_host()', () => {
+    let dockerFixtureDir: string
+
+    beforeAll(() => {
+      dockerFixtureDir = mkdtempSync(join(tmpdir(), 'adaptive-docker-test-'))
+      writeFileSync(join(dockerFixtureDir, 'docker'), `#!/usr/bin/env bash
+        case "$1" in
+          context) printf '%s\\n' "$TEST_DOCKER_CONTEXT_ENDPOINT" ;;
+          --host)
+            if [[ "$2" == ssh://* || "$2" == tcp://* ]]; then
+              printf '%s\\n' Engine
+            elif [[ "$2" == npipe:////./pipe/docker_engine && "$3" == version &&
+                -z "$DOCKER_HOST" && -z "$DOCKER_CONTEXT" ]]; then
+              printf '%s\\n' "$TEST_DOCKER_COMPONENT"
+            else
+              exit 1
+            fi
+            ;;
+          *) exit 1 ;;
+        esac
+      `, { mode: 0o755 })
+    })
+
+    afterAll(() => rmSync(dockerFixtureDir, { recursive: true, force: true }))
+
+    it.each([
+      ['Windows Docker Engine', 0, 'Engine'],
+      ['Windows Podman compatibility endpoint', 1, 'Podman Engine'],
+      ['remote-only Docker context', 1, ''],
+    ])('checks the local endpoint for %s', (_caseName, code, component) => {
+      const result = runInShell('bash', `
+        source ./utils/detection.sh
+        is_windows() { [[ -n "$TEST_DOCKER_COMPONENT" ]]; }
+        is_docker_host
+      `, { env: {
+        PATH: `${dockerFixtureDir}${delimiter}${process.env.PATH}`,
+        DOCKER_CONTEXT: 'remote-test',
+        DOCKER_HOST: 'tcp://remote.example:2376',
+        TEST_DOCKER_CONTEXT_ENDPOINT: 'ssh://remote.example',
+        TEST_DOCKER_COMPONENT: component,
+      } })
+
+      expect(result).toMatchObject({ code, stdout: '', stderr: '' })
     })
   })
 
