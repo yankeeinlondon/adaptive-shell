@@ -875,6 +875,97 @@ echo "INSTALLED: \${BOOTSTRAP_INSTALLED[*]}"`
     })
   })
 
+  describe('just setup', () => {
+    const runRustAndJust = `
+bootstrap_step_starship() { :; }
+bootstrap_step_shell() { :; }
+bootstrap_step_build_tools() { :; }
+bootstrap_step_core_utils() { :; }
+bootstrap_step_uv() { :; }
+bootstrap_step_javascript() { :; }
+bootstrap_step_neovim() { :; }
+bootstrap_step_ai_agents() { :; }
+adaptive_bootstrap_run`
+    const recordJustInstall = `
+eval "recording_$(declare -f _bootstrap_exec)"
+_bootstrap_exec() {
+  recording__bootstrap_exec "$@" || return
+  case "$*" in
+    'cargo binstall --no-confirm just'|*' install -y just'|*' install just'|*' --id Casey.Just '*|bash*' --to '*)
+      MOCK_COMMANDS="\${MOCK_COMMANDS}just " ;;
+  esac
+}
+`
+
+    it('offers just after Rust and prefers cargo-binstall when Rust setup succeeds', () => {
+      const result = runBootstrap({
+        commands: ['brew'],
+        host: 'mac',
+        script: `
+install_rust_toolchain() { MOCK_COMMANDS="\${MOCK_COMMANDS}cargo "; }
+install_cargo_binstall() { MOCK_COMMANDS="\${MOCK_COMMANDS}cargo-binstall "; }
+confirm() { echo "ASKED: $1"; return 0; }
+${recordJustInstall}
+${runRustAndJust}`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.stdout.trim().split('\n')).toEqual([
+        'ASKED: Install Rust (rustup) and cargo-binstall?',
+        'ASKED: Install just (command runner)?',
+      ])
+      expect(result.calls).toEqual(['cargo binstall --no-confirm just'])
+      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: Rust, cargo-binstall, just')
+    })
+
+    it.each([
+      { host: 'mac', manager: 'brew', install: 'brew install just' },
+      { host: 'windows', manager: 'winget', install: 'winget install --exact --id Casey.Just' },
+      { host: 'linux', manager: 'apt-get', install: 'apt-get install -y just' },
+    ] as const)('uses $manager for just when Rust is declined', ({ host, manager, install }) => {
+      const result = runBootstrap({
+        commands: [manager],
+        host,
+        uid: 0,
+        script: `
+confirm() { echo "ASKED: $1"; [[ "$1" == 'Install just (command runner)?' ]]; }
+${recordJustInstall}
+${runRustAndJust}`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.calls.some(call => call.includes(install))).toBe(true)
+      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: just')
+    })
+
+    it('uses the official installer if the host package is unavailable', () => {
+      const result = runBootstrap({
+        commands: ['apt-get', 'curl'],
+        failingCalls: ['apt-get install -y just'],
+        uid: 0,
+        script: `
+confirm() { [[ "$1" == 'Install just (command runner)?' ]]; }
+${recordJustInstall}
+${runRustAndJust}`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.calls[2]).toContain('https://just.systems/install.sh')
+      expect(result.calls[3]).toMatch(/^bash .+ --to .+\/\.local\/bin$/)
+    })
+
+    it.each([false, true])('makes no changes when already installed or declined (%s)', installed => {
+      const result = runBootstrap({
+        commands: installed ? ['just'] : [],
+        script: 'confirm() { echo ASKED; return 1; }; _bootstrap_offer_just'
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.calls).toEqual([])
+      expect(result.stdout.trim()).toBe(installed ? '' : 'ASKED')
+    })
+  })
+
   describe('Nala', () => {
     const coreUtils = ['curl', 'git', 'wget', 'fzf', 'gh', 'eza', 'dust', 'jq', 'fx', 'rg']
     const runCoreStep = `
@@ -884,6 +975,7 @@ bootstrap_step_build_tools() { :; }
 bootstrap_step_uv() { :; }
 bootstrap_step_javascript() { :; }
 bootstrap_step_rust() { :; }
+_bootstrap_offer_just() { :; }
 bootstrap_step_neovim() { :; }
 bootstrap_step_ai_agents() { :; }
 adaptive_bootstrap_run`
@@ -966,6 +1058,7 @@ bootstrap_step_build_tools() { :; }
 bootstrap_step_core_utils() { :; }
 bootstrap_step_javascript() { :; }
 bootstrap_step_rust() { :; }
+_bootstrap_offer_just() { :; }
 bootstrap_step_neovim() { :; }
 bootstrap_step_ai_agents() { :; }
 adaptive_bootstrap_run`
@@ -1052,6 +1145,7 @@ bootstrap_step_build_tools() { :; }
 bootstrap_step_core_utils() { :; }
 bootstrap_step_uv() { :; }
 bootstrap_step_rust() { :; }
+_bootstrap_offer_just() { :; }
 bootstrap_step_neovim() { :; }
 bootstrap_step_ai_agents() { :; }
 adaptive_bootstrap_run`
@@ -1162,6 +1256,7 @@ bootstrap_step_core_utils() { :; }
 bootstrap_step_uv() { :; }
 bootstrap_step_javascript() { :; }
 bootstrap_step_rust() { :; }
+_bootstrap_offer_just() { :; }
 bootstrap_step_ai_agents() { :; }
 adaptive_bootstrap_run`
 
@@ -1187,11 +1282,11 @@ ${runNeovimStep}`
 
       expect(result.code).toBe(0)
       expect(result.stderr).toContain('Neovim v0.11.10 is older than v0.12.0')
-      expect(result.stdout).toContain('ASKED: Install the latest stable Neovim and tree-hugger (hug)?')
+      expect(result.stdout).toContain('ASKED: Install the latest stable Neovim and Tree-sitter CLI?')
       expect(result.calls).toEqual([])
     })
 
-    it('only offers tree-hugger when the current Neovim is modern', () => {
+    it('only offers Tree-sitter CLI when the current Neovim is modern', () => {
       const result = runBootstrap({
         commands: ['nvim'],
         script: `
@@ -1200,7 +1295,22 @@ confirm() { echo "ASKED: $1"; return 1; }
 ${runNeovimStep}`
       })
 
-      expect(result.stdout.trim()).toBe('ASKED: Install tree-hugger (hug) for Neovim?')
+      expect(result.stdout.trim()).toBe('ASKED: Install Tree-sitter CLI for Neovim?')
+      expect(result.calls).toEqual([])
+    })
+
+    it('accepts the minimum supported Tree-sitter CLI version', () => {
+      const result = runBootstrap({
+        commands: ['nvim', 'tree-sitter'],
+        script: `
+neovim_version() { printf '%s\\n' v0.12.1; }
+tree_sitter_version() { printf '%s\\n' 0.26.1; }
+confirm() { echo "ASKED: $1"; return 1; }
+${runNeovimStep}`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.stdout).not.toContain('ASKED:')
       expect(result.calls).toEqual([])
     })
 
@@ -1210,7 +1320,7 @@ eval "recording_$(declare -f _bootstrap_exec)"
 _bootstrap_exec() {
   recording__bootstrap_exec "$@" || return
   case "$1" in
-    mkdir|mv) command "$@" ;;
+    mkdir|mv|chmod) command "$@" ;;
     tar|unzip)
       local archive="$3" destination="$5" bundle
       bundle="\${archive##*/}"
@@ -1221,38 +1331,98 @@ _bootstrap_exec() {
       cp "$destination/$bundle/bin/nvim" "$destination/$bundle/bin/nvim.exe"
       chmod +x "$destination/$bundle/bin/"*
       ;;
-    cargo)
-      local output_dir="$(adaptive_editor_install_dir)/tree-hugger/bin"
-      mkdir -p "$output_dir"
-      printf '#!/bin/sh\\necho "Tree Hugger diagnostics and symbol tooling"\\n' > "$output_dir/hug"
-      chmod +x "$output_dir/hug"
+    gzip)
+      printf '#!/bin/sh\\necho "tree-sitter %s (fixture)"\\n' "\${TREE_SITTER_RELEASE_VERSION:-0.27.2}"
       ;;
   esac
 }
 `
 
-    it('activates the new Neovim ahead of the old binary and reports both installs', () => {
+    it('upgrades Neovim and Tree-sitter CLI using upstream binaries', () => {
       const result = runBootstrap({
-        commands: ['curl', 'tar', 'cargo', 'nvim', 'hug'],
+        commands: ['curl', 'tar', 'gzip', 'nvim', 'tree-sitter'],
         script: `
 mkdir "$HOME/old-bin"
 printf '#!/bin/sh\\necho "NVIM v0.11.10"\\n' > "$HOME/old-bin/nvim"
-printf '#!/bin/sh\\necho "Unrelated hug"\\n' > "$HOME/old-bin/hug"
-chmod +x "$HOME/old-bin/nvim" "$HOME/old-bin/hug"
+printf '#!/bin/sh\\necho "tree-sitter 0.25.10"\\n' > "$HOME/old-bin/tree-sitter"
+chmod +x "$HOME/old-bin/nvim" "$HOME/old-bin/tree-sitter"
 export PATH="$HOME/old-bin:$PATH"
 ${recordInstall}
 confirm() { return 0; }
 ${runNeovimStep}
 command -v nvim
-command -v hug`
+command -v tree-sitter`
       })
 
       expect(result.code).toBe(0)
       expect(result.calls.some(call => call.includes('neovim/neovim/releases/latest/download/nvim-linux-'))).toBe(true)
-      expect(result.calls.some(call => call.includes('--tag tree-hugger-cli-v0.1.0 tree-hugger-cli'))).toBe(true)
-      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: Neovim, tree-hugger')
+      expect(result.calls.some(call => call.includes('tree-sitter/tree-sitter/releases/latest/download/tree-sitter-linux-'))).toBe(true)
+      expect(result.stderr).toContain('Tree-sitter CLI 0.25.10 is older than 0.26.1')
+      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: Neovim, Tree-sitter CLI')
       expect(result.stdout).toContain('/.local/share/adaptive/neovim/release.')
-      expect(result.stdout).toContain('/.local/share/adaptive/tree-hugger/bin/hug')
+      expect(result.stdout).toContain('/.local/share/adaptive/tree-sitter/bin/tree-sitter')
+    })
+
+    it('selects the Windows ARM64 Tree-sitter CLI and installs it with an exe suffix', () => {
+      const result = runBootstrap({
+        host: 'windows',
+        commands: ['curl', 'gzip'],
+        env: { PROCESSOR_ARCHITECTURE: 'ARM64' },
+        script: `
+${recordInstall}
+uname() { echo x86_64; }
+_install_tree_sitter_release || exit
+use_adaptive_editor_paths
+tree-sitter.exe --version`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.calls.some(call => call.endsWith('/tree-sitter-windows-arm64.gz'))).toBe(true)
+      expect(result.stdout.trim()).toBe('tree-sitter 0.27.2 (fixture)')
+    })
+
+    it('keeps an existing Tree-sitter CLI when a downloaded binary is incompatible', () => {
+      const result = runBootstrap({
+        commands: ['curl', 'gzip'],
+        env: { TREE_SITTER_RELEASE_VERSION: '0.26.0' },
+        script: `
+${recordInstall}
+bin_dir="$(adaptive_editor_install_dir)/tree-sitter/bin"
+mkdir -p "$bin_dir"
+printf '#!/bin/sh\\necho "tree-sitter 0.27.1"\\n' > "$bin_dir/tree-sitter"
+chmod +x "$bin_dir/tree-sitter"
+if _install_tree_sitter_release; then exit 2; fi
+"$bin_dir/tree-sitter" --version`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.stdout.trim()).toBe('tree-sitter 0.27.1')
+      expect(result.calls.some(call => call.startsWith('mv '))).toBe(false)
+    })
+
+    it('tries Cargo when the host package provides an older Tree-sitter CLI', () => {
+      const result = runBootstrap({
+        commands: ['apt-get', 'cargo', 'cargo-binstall'],
+        uid: 0,
+        script: `
+eval "recording_$(declare -f _bootstrap_exec)"
+_bootstrap_exec() {
+  recording__bootstrap_exec "$@" || return
+  case "$*" in
+    *'apt-get install -y tree-sitter-cli') cli_version=0.22.6 ;;
+    'cargo binstall --no-confirm tree-sitter-cli') cli_version=0.27.2 ;;
+  esac
+}
+tree_sitter_version() { printf '%s\\n' "$cli_version"; }
+install_tree_sitter_for_host`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.calls).toEqual([
+        'apt-get update',
+        'env DEBIAN_FRONTEND=noninteractive apt-get install -y tree-sitter-cli',
+        'cargo binstall --no-confirm tree-sitter-cli',
+      ])
     })
 
     it('selects and activates the Windows ARM64 ZIP', () => {

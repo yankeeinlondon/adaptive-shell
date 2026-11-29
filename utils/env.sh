@@ -56,28 +56,29 @@ function windows_node_bin_dir() {
 
 # adaptive_editor_install_dir
 #
-# Prints the directory containing Adaptive's Neovim and tree-hugger installs.
+# Prints the directory containing Adaptive's managed editor tools.
 function adaptive_editor_install_dir() {
     printf '%s\n' "${HOME}/.local/share/adaptive"
 }
 
 # use_adaptive_editor_paths
 #
-# Gives the verified Neovim release and tree-hugger install precedence over
-# older binaries. Works in both the bootstrap child and the caller's shell.
+# Gives Adaptive's managed editor tools precedence over older binaries.
+# Works in both the bootstrap child and the caller's shell.
 function use_adaptive_editor_paths() {
     local -r root="$(adaptive_editor_install_dir)"
     local -r marker="${root}/neovim/active" release_pattern='^release\.[[:alnum:]]+/nvim[[:alnum:]_-]*/bin$'
-    local hug_bin="${root}/tree-hugger/bin" nvim_bin="" relative_bin
+    local hug_bin="${root}/tree-hugger/bin" tree_sitter_bin="${root}/tree-sitter/bin" nvim_bin="" relative_bin
     if [ -r "${marker}" ] && IFS= read -r relative_bin < "${marker}" &&
         [[ "${relative_bin}" =~ ${release_pattern} ]]; then
         nvim_bin="${root}/neovim/${relative_bin}"
     fi
     [ -x "${hug_bin}/hug" ] || [ -x "${hug_bin}/hug.exe" ] || hug_bin=""
+    [ -x "${tree_sitter_bin}/tree-sitter" ] || [ -x "${tree_sitter_bin}/tree-sitter.exe" ] || tree_sitter_bin=""
     [ -x "${nvim_bin}/nvim" ] || [ -x "${nvim_bin}/nvim.exe" ] || nvim_bin=""
 
     local bin_dir entry remaining
-    for bin_dir in "${hug_bin}" "${nvim_bin}"; do
+    for bin_dir in "${hug_bin}" "${tree_sitter_bin}" "${nvim_bin}"; do
         [ -n "${bin_dir}" ] || continue
         entry=":${bin_dir}:"
         remaining=":${PATH:-}:"

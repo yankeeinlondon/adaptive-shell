@@ -32,12 +32,12 @@ Adaptive Shell provides system configuration, environment setup, and shell utili
 4. **Core utilities.** On Debian and Ubuntu, report whether Nala is installed and offer it from the configured APT sources. Offer missing `curl`, `git`, `wget`, `fzf`, `gh`, `eza`, `dust`, `jq`, `fx`, and ripgrep (`rg`). An existing `exa` satisfies the `eza` check. `fx` can fall back to an upstream release binary.
 5. **Python.** Check and offer `uv`.
 6. **JavaScript.** Check Node.js and npm individually and offer the missing tools together. Bun has its own offer.
-7. **Rust.** Offer Rust or the missing `cargo-binstall`. An accepted `cargo-binstall` install updates stable Rust and Cargo, then builds with `rustup run stable cargo`. This step relies on the previously offered build tools.
-8. **Neovim.** Warn when the active `nvim` is older than v0.12.0 and offer a stable upgrade or a fresh install. Prefer upstream archives where supported, verify the new binary before activating it, and give it PATH precedence. Offer tree-hugger (`hug`) when missing, including on hosts with modern Neovim. Its tagged source build uses Cargo.
+7. **Rust and just.** Offer Rust or the missing `cargo-binstall`. An accepted `cargo-binstall` install updates stable Rust and Cargo, then builds with `rustup run stable cargo`. This step relies on the previously offered build tools. After the Rust offer, ask whether to install `just` if it is missing. Prefer `cargo binstall just`, then the host package manager or the official installer.
+8. **Neovim.** Warn when the active `nvim` is older than v0.12.0 and offer a stable upgrade or a fresh install. Offer Tree-sitter CLI (`tree-sitter`) when missing or older than 0.26.1, including on hosts with modern Neovim. Prefer upstream archives where supported, verify the new binaries before activating them, and give them PATH precedence.
 9. **AI agents.** Offer the missing Claude Code, Codex, OpenCode, Antigravity, and Pi CLIs when `curl` is available.
 10. **Prompt editing.** Offer Ctrl+X Ctrl+E in the interactive caller shell and store acceptance in `~/.adaptive-prompt-edit`. The offer is skipped when `edit_prompt` is already available or `zoxide` is installed.
 
-Managed Neovim releases and tree-hugger installs live under `~/.local/share/adaptive/`. `use_adaptive_editor_paths` activates them during startup and refreshes PATH in the caller after a manual bootstrap.
+Managed Neovim and Tree-sitter releases live under `~/.local/share/adaptive/`. `use_adaptive_editor_paths` activates them during startup and refreshes PATH in the caller after a manual bootstrap. It also recognizes tree-hugger installed separately with `install_tree_hugger`.
 
 The Bash child reports installs, failures, and follow-ups under `Installed`, `Failed`, and `To do`. Indent status bullets under numbered sections by four spaces. Route host-changing installer commands through `_bootstrap_exec` so [bootstrap tests](tests/unit/bootstrap.test.ts) can record calls and mock failures.
 

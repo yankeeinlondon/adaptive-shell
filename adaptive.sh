@@ -178,8 +178,8 @@ function _adaptive_report_cmd_e() {
 #
 # Runs the host setup from utils/bootstrap.sh: asks, in turn, whether to
 # install Starship, switch a bash login shell to zsh or upgrade Bash 3, the
-# build tools, core utilities, uv, Node.js and npm, Bun, Rust, Neovim and
-# tree-hugger, and the AI agent CLIs, and enable prompt editing.
+# build tools, core utilities, uv, Node.js and npm, Bun, Rust, just, Neovim and
+# Tree-sitter CLI, and the AI agent CLIs, and enable prompt editing.
 #
 # With `--first-run` (how adaptive_setup calls it) it runs at most once
 # per host -- `~/.adaptive-initialized` records that it has run. Called

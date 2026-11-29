@@ -11,8 +11,8 @@
 #   4. Nala on Debian and Ubuntu, plus a set of core CLI utilities
 #   5. uv (Python package and project manager)
 #   6. Node.js and npm, plus a separate offer for Bun
-#   7. Rust (via rustup) plus `cargo-binstall`
-#   8. Neovim and tree-hugger
+#   7. Rust (via rustup), `cargo-binstall`, then `just`
+#   8. Neovim and Tree-sitter CLI
 #   9. a set of AI agent CLIs (only when `curl` is available)
 #
 # Everything here is written for bash 3.2+ and runs in a bash child
@@ -919,7 +919,7 @@ function install_cargo_binstall() {
 }
 
 # ---------------------------------------------------------------------------
-# Neovim and tree-hugger
+# Neovim and related tools
 # ---------------------------------------------------------------------------
 
 # neovim_version <executable>
@@ -1041,6 +1041,91 @@ function install_modern_neovim() {
     local version
     version="$(neovim_version nvim)" && _neovim_version_is_modern "${version}" || return 1
     logc "    - Neovim {{BOLD}}${version}{{RESET}} is on PATH"
+}
+
+# tree_sitter_version <executable>
+#
+# Prints the version reported by a Tree-sitter CLI executable.
+function tree_sitter_version() {
+    local -r pattern='^[0-9]+\.[0-9]+\.[0-9]+([-+][^[:space:]]+)?$'
+    local output program version
+    output="$(command "$1" --version 2> /dev/null)" || return 1
+    IFS=' ' read -r program version _ <<< "${output}"
+    [[ "${program}" == "tree-sitter" && "${version}" =~ ${pattern} ]] || return 1
+    printf '%s\n' "${version}"
+}
+
+# _tree_sitter_version_is_supported <version>
+#
+# Checks the nvim-treesitter minimum CLI version of 0.26.1.
+function _tree_sitter_version_is_supported() {
+    local -r pattern='^([0-9]+)\.([0-9]+)\.([0-9]+)(-[^+]+)?(\+.*)?$'
+    [[ "$1" =~ ${pattern} ]] || return 1
+    local -r major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}"
+    (( 10#${major} > 0 || 10#${minor} > 26 )) && return 0
+    (( 10#${minor} == 26 && 10#${patch} >= 1 )) || return 1
+    (( 10#${patch} > 1 )) || [ -z "${BASH_REMATCH[4]:-}" ]
+}
+
+# _install_tree_sitter_release
+#
+# Downloads and verifies the upstream CLI before installing it on PATH.
+function _install_tree_sitter_release() (
+    has_command "curl" && has_command "gzip" || return 1
+    local platform arch machine binary=tree-sitter stage version
+    local -r bin_dir="$(adaptive_editor_install_dir)/tree-sitter/bin"
+
+    machine="$(uname -m)"
+    if is_windows; then
+        platform=windows
+        binary=tree-sitter.exe
+        [ "${PROCESSOR_ARCHITECTURE:-}" != ARM64 ] || machine=arm64
+    elif is_mac; then
+        platform=macos
+    elif is_linux; then
+        platform=linux
+    else
+        return 1
+    fi
+    case "${machine}" in
+        aarch64|arm64) arch=arm64 ;;
+        x86_64|amd64) arch=x64 ;;
+        i?86) arch=x86 ;;
+        armv7*) arch=arm ;;
+        ppc64|powerpc64) arch=powerpc64 ;;
+        *) return 1 ;;
+    esac
+
+    logc "    - installing {{BOLD}}{{BLUE}}Tree-sitter CLI{{RESET}} {{DIM}}(upstream binary){{RESET}}"
+    _bootstrap_exec mkdir -p "${bin_dir}" || return 1
+    stage="$(mktemp -d "${bin_dir}/.release.XXXXXX")" || return 1
+    trap 'rm -f -- "${stage}/download.gz" "${stage}/${binary}"; rmdir -- "${stage}"' EXIT
+    _bootstrap_exec curl --proto '=https' --tlsv1.2 -fsSL -o "${stage}/download.gz" \
+        "https://github.com/tree-sitter/tree-sitter/releases/latest/download/tree-sitter-${platform}-${arch}.gz" || return 1
+    _bootstrap_exec gzip -dc "${stage}/download.gz" > "${stage}/${binary}" || return 1
+    _bootstrap_exec chmod +x "${stage}/${binary}" || return 1
+    version="$(tree_sitter_version "${stage}/${binary}")" && _tree_sitter_version_is_supported "${version}" || return 1
+    _bootstrap_exec mv -f "${stage}/${binary}" "${bin_dir}/${binary}"
+)
+
+# install_tree_sitter_for_host
+#
+# Prefers a native Nix package on NixOS and the upstream binary elsewhere.
+function install_tree_sitter_for_host() {
+    local version
+    if is_nixos || ! _install_tree_sitter_release; then
+        if install_from_spec "Tree-sitter CLI" brew:tree-sitter-cli port:tree-sitter-cli apt:tree-sitter-cli \
+            pacman:tree-sitter-cli apk:tree-sitter-cli nix:tree-sitter scoop:tree-sitter; then
+            _bootstrap_refresh_path
+        fi
+        if ! version="$(tree_sitter_version tree-sitter)" || ! _tree_sitter_version_is_supported "${version}"; then
+            install_from_spec "Tree-sitter CLI" cargo:tree-sitter-cli || return 1
+        fi
+    fi
+
+    _bootstrap_refresh_path
+    version="$(tree_sitter_version tree-sitter)" && _tree_sitter_version_is_supported "${version}" || return 1
+    logc "    - Tree-sitter CLI {{BOLD}}${version}{{RESET}} is on PATH"
 }
 
 # tree_hugger_present
@@ -2180,7 +2265,7 @@ function bootstrap_step_javascript() {
 #
 # Step 7: offers to install Rust and cargo-binstall.
 function bootstrap_step_rust() {
-    logc "\n{{BOLD}}7. Rust{{RESET}}"
+    logc "\n{{BOLD}}7. Rust and just{{RESET}}"
 
     if has_command "cargo" && has_command "cargo-binstall"; then
         logc "    - {{BOLD}}Rust{{RESET}} and {{BOLD}}cargo-binstall{{RESET}} are already installed"
@@ -2215,12 +2300,57 @@ function bootstrap_step_rust() {
     retry_core_utils_with_cargo
 }
 
+# install_just_for_host
+#
+# Prefers cargo-binstall when available, then the host package manager and
+# the official installer for a prebuilt binary.
+function install_just_for_host() {
+    has_command "just" && return 0
+
+    if has_command "cargo" && has_command "cargo-binstall"; then
+        logc "    - installing {{BOLD}}{{BLUE}}just{{RESET}} {{DIM}}(cargo-binstall){{RESET}}"
+        if _bootstrap_exec cargo binstall --no-confirm just < /dev/null; then
+            _bootstrap_refresh_path
+            has_command "just" && return 0
+        fi
+    fi
+
+    if install_from_spec "just" brew:just port:just apt:just dnf:just yum:just pacman:just \
+        apk:just zypper:just nix:just winget:Casey.Just scoop:just choco:just; then
+        _bootstrap_refresh_path
+        has_command "just" && return 0
+    fi
+
+    logc "    - installing {{BOLD}}{{BLUE}}just{{RESET}} {{DIM}}(official installer){{RESET}}"
+    _run_remote_script "https://just.systems/install.sh" bash --to "${HOME}/.local/bin" < /dev/null || return 1
+    _bootstrap_refresh_path
+    has_command "just"
+}
+
+# _bootstrap_offer_just
+#
+# Offers just once Rust setup has finished and records the outcome.
+function _bootstrap_offer_just() {
+    if has_command "just"; then
+        logc "    - {{BOLD}}just{{RESET}} is already installed"
+        return 0
+    fi
+
+    confirm "Install just (command runner)?" || return 0
+    if install_just_for_host; then
+        BOOTSTRAP_INSTALLED+=("just")
+    else
+        logc "    - {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}just{{RESET}}"
+        BOOTSTRAP_FAILED+=("just")
+    fi
+}
+
 # bootstrap_step_neovim
 #
-# Step 8: offers a current Neovim and its tree-hugger companion.
+# Step 8: offers a current Neovim and Tree-sitter CLI.
 function bootstrap_step_neovim() {
     logc "\n{{BOLD}}8. Neovim{{RESET}}"
-    local version="" question needs_nvim=0 needs_hug=0
+    local version="" question needs_nvim=0 needs_tree_sitter=0
     if ! has_command "nvim"; then
         logc "    - {{BOLD}}Neovim{{RESET}} is missing"
         needs_nvim=1
@@ -2234,18 +2364,24 @@ function bootstrap_step_neovim() {
         needs_nvim=1
     fi
 
-    if tree_hugger_present; then
-        logc "    - {{BOLD}}tree-hugger (hug){{RESET}} is already installed"
+    if ! has_command "tree-sitter"; then
+        logc "    - {{BOLD}}Tree-sitter CLI{{RESET}} is missing"
+        needs_tree_sitter=1
+    elif ! version="$(tree_sitter_version tree-sitter)"; then
+        logc "    - {{YELLOW}}could not determine the current Tree-sitter CLI version{{RESET}}"
+        needs_tree_sitter=1
+    elif _tree_sitter_version_is_supported "${version}"; then
+        logc "    - Tree-sitter CLI {{BOLD}}${version}{{RESET}} is already installed"
     else
-        logc "    - {{BOLD}}tree-hugger (hug){{RESET}} is missing"
-        needs_hug=1
+        logc "    - {{YELLOW}}Tree-sitter CLI ${version} is older than 0.26.1{{RESET}}"
+        needs_tree_sitter=1
     fi
 
-    case "${needs_nvim}${needs_hug}" in
+    case "${needs_nvim}${needs_tree_sitter}" in
         00) return 0 ;;
-        01) question="Install tree-hugger (hug) for Neovim?" ;;
+        01) question="Install Tree-sitter CLI for Neovim?" ;;
         10) question="Install the latest stable Neovim?" ;;
-        11) question="Install the latest stable Neovim and tree-hugger (hug)?" ;;
+        11) question="Install the latest stable Neovim and Tree-sitter CLI?" ;;
     esac
     confirm "${question}" || return 0
 
@@ -2257,11 +2393,12 @@ function bootstrap_step_neovim() {
             BOOTSTRAP_FAILED+=("Neovim")
         fi
     fi
-    if [ "${needs_hug}" -eq 1 ]; then
-        if install_tree_hugger; then
-            BOOTSTRAP_INSTALLED+=("tree-hugger")
+    if [ "${needs_tree_sitter}" -eq 1 ]; then
+        if install_tree_sitter_for_host; then
+            BOOTSTRAP_INSTALLED+=("Tree-sitter CLI")
         else
-            BOOTSTRAP_FAILED+=("tree-hugger")
+            logc "    - could not activate Tree-sitter CLI 0.26.1 or later"
+            BOOTSTRAP_FAILED+=("Tree-sitter CLI")
         fi
     fi
 }
@@ -2299,7 +2436,7 @@ function bootstrap_step_ai_agents() {
 # adaptive_bootstrap_run [running_bash_version]
 #
 # Runs the interactive first-run setup for Starship, the login shell,
-# build tools, core utilities, uv, JavaScript, Rust, Neovim, tree-hugger and
+# build tools, core utilities, uv, JavaScript, Rust, just, Neovim, Tree-sitter CLI and
 # AI agents. Returns non-zero when a requested step fails.
 function adaptive_bootstrap_run() {
     local where
@@ -2322,6 +2459,7 @@ function adaptive_bootstrap_run() {
     bootstrap_step_uv
     bootstrap_step_javascript
     bootstrap_step_rust
+    _bootstrap_offer_just
     bootstrap_step_neovim
     bootstrap_step_ai_agents
 
