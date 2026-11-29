@@ -1344,102 +1344,49 @@ function install_atuin() {
     logc "- {{BOLD}}{{BLUE}}atuin{{RESET}} installed"
 }
 
-# _install_nala_from_volian
+# install_nala [<package-installer> [args...]]
 #
-# Helper function to install nala from the Volian Scar third-party repository.
-# Used for older Debian/Ubuntu versions that don't have nala in official repos.
-function _install_nala_from_volian() {
-    # Ensure prerequisites are available
-    if ! has_command "curl"; then
-        logc "- {{BOLD}}curl{{RESET}} is required to install nala from Volian repository"
-        install_curl || return 1
-    fi
-
-    if ! has_command "gpg"; then
-        logc "- {{BOLD}}gpg{{RESET}} is required to install nala from Volian repository"
-        install_gpg || return 1
-    fi
-
-    logc "- adding {{BOLD}}Volian Scar{{RESET}} repository for nala..."
-
-    # Create keyrings directory if needed
-    ${SUDO} mkdir -p --mode=0755 /usr/share/keyrings
-
-    # Import GPG key
-    if ! curl -fSsL https://deb.volian.org/volian/scar.key | gpg --dearmor | \
-        ${SUDO} tee /usr/share/keyrings/volian.gpg > /dev/null; then
-        logc "{{RED}}ERROR{{RESET}}: failed to import Volian GPG key"
+# Installs Nala from configured APT sources on Debian and Ubuntu. When a
+# package installer is supplied, pass it the package name and skip mirror setup.
+function install_nala() {
+    if ! supports_nala; then
+        logc "- Nala is supported on Debian and Ubuntu"
         return 1
     fi
-
-    # Add repository
-    echo "deb [signed-by=/usr/share/keyrings/volian.gpg] https://deb.volian.org/volian/ scar main" | \
-        ${SUDO} tee /etc/apt/sources.list.d/volian-archive-scar-unstable.list > /dev/null
-
-    # Update and install
-    logc "- updating package index..."
-    ${SUDO} apt update || return 1
-
-    logc "- installing {{GREEN}}nala{{RESET}} from Volian repository..."
-    ${SUDO} apt install -y nala || return 1
-
-    return 0
-}
-
-# install_nala
-#
-# Installs the nala package manager frontend for APT on Debian/Ubuntu systems.
-# Nala provides parallel downloads, cleaner output, and mirror selection.
-#
-# For Debian 11+ and Ubuntu 22.04+, nala is available in official repos.
-# For older versions, it installs from the Volian Scar third-party repository.
-function install_nala() {
     if has_command "nala"; then
-        logc "- {{BOLD}}{{BLUE}}nala{{RESET}} is already installed"
+        logc "- {{BOLD}}{{BLUE}}Nala{{RESET}} is already installed"
         return 0
     fi
 
-    # Only supported on Debian/Ubuntu
-    if ! is_debian && ! is_ubuntu; then
-        logc "- {{DIM}}nala is only available on Debian/Ubuntu systems{{RESET}}"
-        return 1
-    fi
-
-    logc "- installing {{BOLD}}{{BLUE}}nala{{RESET}}"
-
-    local version
-    version=$(os_version)
-    local major_version="${version%%.*}"
-
-    # Determine installation method based on OS version
-    # Debian 11+ and Ubuntu 22.04+ have nala in official repos
-    local use_official_repo=false
-
-    if is_debian && [[ "$major_version" -ge 11 ]]; then
-        use_official_repo=true
-    elif is_ubuntu && [[ "$major_version" -ge 22 ]]; then
-        use_official_repo=true
-    fi
-
-    if [[ "$use_official_repo" == true ]]; then
-        # Install from official repos
-        install_on_debian "nala" || return 1
+    local -a apt_command=(env DEBIAN_FRONTEND=noninteractive)
+    if [ "$#" -gt 0 ]; then
+        "$@" nala || return 1
     else
-        # Install from Volian Scar repository
-        logc "- {{DIM}}nala not in official repos for this version, using Volian Scar{{RESET}}"
-        _install_nala_from_volian || return 1
+        if ! has_command "apt-get"; then
+            logc "- {{RED}}ERROR:{{RESET}} apt-get is required to install Nala"
+            return 1
+        fi
+        if ! is_root_user; then
+            if ! has_command "sudo"; then
+                logc "- {{RED}}ERROR:{{RESET}} root access or sudo is required to install Nala"
+                return 1
+            fi
+            apt_command=(sudo "${apt_command[@]}")
+        fi
+
+        "${apt_command[@]}" apt-get update || return 1
+        "${apt_command[@]}" apt-get install -y nala || return 1
     fi
 
-    logc "- {{BOLD}}{{BLUE}}nala{{RESET}} installed successfully"
+    hash -r 2> /dev/null || true
+    has_command "nala" || return 1
 
-    # Offer to run nala fetch for mirror optimization
-    if has_command "nala"; then
+    if [ "$#" -eq 0 ]; then
+        logc "- {{BOLD}}{{BLUE}}Nala{{RESET}} installed"
         if confirm "Run 'nala fetch' to select fastest mirrors?"; then
-            logc "- running {{BOLD}}nala fetch{{RESET}}..."
-            ${SUDO} nala fetch --auto
+            "${apt_command[@]}" nala fetch --auto
         fi
     fi
-
     return 0
 }
 

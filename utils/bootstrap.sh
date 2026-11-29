@@ -8,7 +8,7 @@
 #   1. the Starship prompt (and a config showing `user@host`)
 #   2. switching a Bash login shell to zsh or upgrading Bash 3
 #   3. the platform's build tools
-#   4. a set of core CLI utilities
+#   4. Nala on Debian and Ubuntu, plus a set of core CLI utilities
 #   5. uv (Python package and project manager)
 #   6. Node.js and npm, plus a separate offer for Bun
 #   7. Rust (via rustup) plus `cargo-binstall`
@@ -2054,11 +2054,32 @@ function bootstrap_step_build_tools() {
     fi
 }
 
+# _bootstrap_offer_nala
+#
+# Offers the APT frontend on Debian and Ubuntu before installing other tools.
+function _bootstrap_offer_nala() {
+    supports_nala || return 0
+    if has_command "nala"; then
+        logc "    - {{BOLD}}Nala{{RESET}} is already installed"
+        return 0
+    fi
+
+    confirm "Install Nala (APT frontend)?" || return 0
+    # shellcheck source="./install.sh"
+    if source "${UTILS}/install.sh" && install_nala pm_install apt; then
+        BOOTSTRAP_INSTALLED+=("Nala")
+    else
+        logc "    - {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}Nala{{RESET}} from the configured APT sources"
+        BOOTSTRAP_FAILED+=("Nala")
+    fi
+}
+
 # bootstrap_step_core_utils
 #
 # Step 4: offers to install the missing core utilities.
 function bootstrap_step_core_utils() {
     logc "\n{{BOLD}}4. Core utilities{{RESET}}"
+    _bootstrap_offer_nala
 
     local -a missing=()
     local line

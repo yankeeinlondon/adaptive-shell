@@ -93,6 +93,7 @@ ${script}
       STARSHIP_CONFIG: '',
       ADAPTIVE_SHELL: REPO_ROOT,
       ADAPTIVE_PKG_MANAGER: '',
+      ADAPTIVE_OS_RELEASE: join(workDir, 'os-release'),
       ...env
     }
   })
@@ -871,6 +872,89 @@ echo "INSTALLED: \${BOOTSTRAP_INSTALLED[*]}"`
 
       expect(result.stdout).toContain('RUST\nBINSTALL')
       expect(result.stdout).toContain('INSTALLED: Rust cargo-binstall')
+    })
+  })
+
+  describe('Nala', () => {
+    const coreUtils = ['curl', 'git', 'wget', 'fzf', 'gh', 'eza', 'dust', 'jq', 'fx', 'rg']
+    const runCoreStep = `
+bootstrap_step_starship() { :; }
+bootstrap_step_shell() { :; }
+bootstrap_step_build_tools() { :; }
+bootstrap_step_uv() { :; }
+bootstrap_step_javascript() { :; }
+bootstrap_step_rust() { :; }
+bootstrap_step_neovim() { :; }
+bootstrap_step_ai_agents() { :; }
+adaptive_bootstrap_run`
+
+    it.each(['debian', 'ubuntu'])('offers Nala on %s and uses it for subsequent packages', distro => {
+      const result = runBootstrap({
+        commands: [...coreUtils.filter(tool => tool !== 'fzf'), 'apt-get', 'sudo'],
+        script: `
+printf '%s\\n' 'ID="${distro}"' > "$ADAPTIVE_OS_RELEASE"
+confirm() { echo "ASKED: $1"; return 0; }
+eval "recording_$(declare -f _bootstrap_exec)"
+_bootstrap_exec() {
+  recording__bootstrap_exec "$@" || return
+  case "$*" in
+    *'install -y nala') MOCK_COMMANDS="\${MOCK_COMMANDS}nala " ;;
+    *'install -y fzf') MOCK_COMMANDS="\${MOCK_COMMANDS}fzf " ;;
+  esac
+}
+${runCoreStep}`
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.stdout.trim()).toBe('ASKED: Install Nala (APT frontend)?\nASKED: Install them?')
+      expect(result.calls).toEqual([
+        'sudo apt-get update',
+        'sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y nala',
+        'sudo nala install -y fzf',
+      ])
+      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: Nala, fzf (fuzzy finder)')
+    })
+
+    it.each([['debian', true], ['linuxmint', false]])('reports existing Nala only on supported distros (%s)', (distro, reported) => {
+      const result = runBootstrap({
+        commands: [...coreUtils, 'nala'],
+        script: `
+printf '%s\\n' 'ID=${distro}' 'ID_LIKE="debian ubuntu"' > "$ADAPTIVE_OS_RELEASE"
+confirm() { echo "ASKED: $1"; return 1; }
+${runCoreStep}`
+      })
+
+      expect(result.stdout).not.toContain('ASKED')
+      expect(result.stderr.includes('Nala')).toBe(reported)
+      expect(result.calls).toEqual([])
+    })
+
+    it('leaves APT alone when the offer is declined', () => {
+      const result = runBootstrap({
+        commands: coreUtils,
+        script: `printf '%s\\n' 'ID=debian' > "$ADAPTIVE_OS_RELEASE"
+confirm() { echo "ASKED: $1"; return 1; }
+${runCoreStep}`
+      })
+
+      expect(result.stdout).toContain('ASKED: Install Nala (APT frontend)?')
+      expect(result.calls).toEqual([])
+      expect(result.code).toBe(0)
+    })
+
+    it('reports a failed Nala installation in the summary', () => {
+      const result = runBootstrap({
+        commands: [...coreUtils, 'apt-get'],
+        failingCalls: ['apt-get install -y nala'],
+        uid: 0,
+        script: `printf '%s\\n' 'ID=ubuntu' > "$ADAPTIVE_OS_RELEASE"
+confirm() { return 0; }
+${runCoreStep}`
+      })
+
+      expect(result.code).toBe(1)
+      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Failed: Nala')
+      expect(result.calls).toEqual(['apt-get update', 'env DEBIAN_FRONTEND=noninteractive apt-get install -y nala'])
     })
   })
 

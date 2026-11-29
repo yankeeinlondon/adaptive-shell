@@ -615,6 +615,20 @@ function is_ubuntu() {
     return 1
 }
 
+# supports_nala
+#
+# Returns true for Debian or Ubuntu using the distribution's os-release ID.
+function supports_nala() {
+    is_linux || return 1
+
+    local os_release="${ADAPTIVE_OS_RELEASE:-/etc/os-release}"
+    local -r supported_id="^ID=(debian|ubuntu|\"(debian|ubuntu)\"|'(debian|ubuntu)')[[:blank:]]*$"
+    if [ -z "${ADAPTIVE_OS_RELEASE:-}" ] && [ ! -r "${os_release}" ]; then
+        os_release=/usr/lib/os-release
+    fi
+    grep -Eq "${supported_id}" "${os_release}" 2> /dev/null
+}
+
 function is_alpine() {
     if is_linux; then
         local distro_name
