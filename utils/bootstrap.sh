@@ -1479,13 +1479,12 @@ function _starship_identity_styles() {
                         if (char != "@") exit 1
                         host_color = foreground
                         at = 1
-                        if (bold || !dim) host_needs_style = 1
                     } else {
                         if (char ~ /[[:space:]]/) break
                         if (foreground != host_color) exit 1
                         host = 1
-                        if (!bold || dim) host_needs_style = 1
                     }
+                    if (bold || !dim) host_needs_style = 1
                 }
             }
         }
@@ -1590,13 +1589,13 @@ function _write_starship_identity() (
 
 # configure_starship_prompt
 #
-# Offers the two-color username@hostname prompt with bold names and a dimmed
-# separator, preserving the colors of an existing two-color prompt.
+# Offers a bold username and dimmed @hostname, preserving the colors of an
+# existing two-color prompt.
 function configure_starship_prompt() {
     has_command "starship" || return 0
     local config layout right_layout modules
     local updated_layout="" updated_right="" mode=""
-    local -r hostname_format='[@](dimmed $style)[$hostname](bold $style)'
+    local -r hostname_format='[@$hostname](dimmed $style)'
     local hostname_style=green hostname_suffix=' in '
     local identity_updates='username.show_always|true
 username.disabled|false
@@ -1641,7 +1640,7 @@ hostname.detect_env_vars|[]'
         if [[ -z "${updated_layout}" && -z "${updated_right}" ]] &&
             styles="$(_starship_identity_style "${config}" "${modules}")"; then
             if [[ "${styles}" == styled ]]; then
-                logc "    - the Starship prompt already shows two colors with bold names and a dimmed @"
+                logc "    - the Starship prompt already shows a bold username and dimmed @hostname in two colors"
                 return 0
             fi
 
@@ -1653,7 +1652,7 @@ hostname.detect_env_vars|[]'
                 hostname_suffix="${BASH_REMATCH[1]}"
             fi
             case "${old_hostname_format}" in
-                '[@$hostname]($style)'*|"${hostname_format}"*)
+                '[@$hostname]($style)'*|'[@](dimmed $style)[$hostname](bold $style)'*|"${hostname_format}"*)
                     hostname_style="$(_starship_base_style "$(_starship_module_option "${modules}" hostname style)")"
                     ;;
             esac
@@ -1673,7 +1672,7 @@ username.style_root|bold${root_style:+ ${root_style}}"
         fi
     fi
 
-    if ! confirm "Show username@hostname in two colors, with bold names and a dimmed @?" n; then
+    if ! confirm "Show username@hostname in two colors, with a bold username and dimmed @hostname?" n; then
         logc "    - kept the current Starship prompt"
         return 0
     fi
@@ -1683,7 +1682,7 @@ hostname.style|${hostname_style}
 hostname.format|${hostname_format}${hostname_suffix}
 EOF
     then
-        logc "    - configured the Starship prompt with two colors, bold names, and a dimmed @"
+        logc "    - configured the Starship prompt with a bold username and dimmed @hostname in two colors"
     else
         logc "    - {{RED}}could not configure the Starship prompt{{RESET}}"
         return 1

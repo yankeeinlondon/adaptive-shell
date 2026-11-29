@@ -1602,7 +1602,7 @@ configure_starship_prompt`], {
       expect(result.status).toBe(0)
       expect(result.stderr).toContain('    - configured the Starship prompt')
       expect(config).toContain('format = """\n$username$hostname$directory\n$character"""')
-      expect(config).toContain('format = "[@](dimmed $style)[$hostname](bold $style)"')
+      expect(config).toContain('format = "[@$hostname](dimmed $style)"')
       expect(config).toContain('style = "green"')
       expect(config).toContain('show_always = true')
       expect(config).toContain('[directory]\nformat = " in [$path]($style) "')
@@ -1621,7 +1621,7 @@ configure_starship_prompt`], {
         'format = "[$user]($style)"',
         '[hostname]',
         'ssh_only = false',
-        'format = "[@](dimmed #0078ae)[$hostname](bold #0078ae) "',
+        'format = "[@](dimmed #0078ae)[$hostname](dimmed #0078ae) "',
         ''
       ].join('\n')
       writeConfig(existing)
@@ -1658,7 +1658,20 @@ configure_starship_prompt`], {
       expect(config).toContain('style_user = "bold #fe9200"')
       expect(config).toContain('style_root = "bold #df6a10"')
       expect(config).toContain('style = "#0078ae"')
-      expect(config).toContain('format = "[@](dimmed $style)[$hostname](bold $style) "')
+      expect(config).toContain('format = "[@$hostname](dimmed $style) "')
+      expect(configure().stdout).not.toContain('ASKED')
+    })
+
+    it('offers to dim the hostname in the previous Adaptive prompt and keeps its color', () => {
+      const template = readFileSync(join(REPO_ROOT, 'resources', 'starship.toml'), 'utf-8')
+      const current = template.replace('style = "green"', 'style = "purple"')
+      writeConfig(current.replace('[@$hostname](dimmed $style)', '[@](dimmed $style)[$hostname](bold $style)'))
+
+      const result = configure()
+
+      expect(result.status).toBe(0)
+      expect(result.stdout).toContain('ASKED: Show username@hostname')
+      expect(readFileSync(configPath(), 'utf-8')).toBe(current)
       expect(configure().stdout).not.toContain('ASKED')
     })
 
@@ -1699,11 +1712,13 @@ configure_starship_prompt`], {
   describe('resources/starship.toml', () => {
     const template = readFileSync(join(REPO_ROOT, 'resources', 'starship.toml'), 'utf-8')
 
-    it('renders bold names with a dimmed @ and keeps @host green', () => {
+    it('renders a bold username and a dimmed green @hostname', () => {
       expect(template).toMatch(/\[username\][^[]*show_always = true/)
+      expect(template).toContain('style_user = "bold yellow"')
+      expect(template).toContain('style_root = "bold red"')
       expect(template).toMatch(/\[hostname\][^[]*ssh_only = false/)
       expect(template).toMatch(/\[hostname\][^[]*style = "green"/)
-      expect(template).toContain('format = "[@](dimmed $style)[$hostname](bold $style) in "')
+      expect(template).toContain('format = "[@$hostname](dimmed $style) in "')
     })
 
     it('disables the container module that renders [Systemd]', () => {

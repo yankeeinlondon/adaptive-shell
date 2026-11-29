@@ -26,7 +26,7 @@ Adaptive Shell provides system configuration, environment setup, and shell utili
 
 `adaptive.sh` offers setup on the first interactive startup with a terminal and records the run in `~/.adaptive-initialized`. Run `adaptive_bootstrap` manually to revisit the offers. Platform-specific install paths cover macOS, Linux distributions including NixOS, and Windows Git Bash.
 
-1. **Starship prompt.** Offer installation before checking the prompt format. The optional `username@hostname` format uses bold names in distinct colors and a dim `@` in the hostname color. An existing two-color prompt keeps its colors when restyled. Fresh configs use [resources/starship.toml](resources/starship.toml).
+1. **Starship prompt.** Offer installation before checking the prompt format. The optional `username@hostname` format uses a bold username and dim `@hostname` in distinct colors. An existing two-color prompt keeps its colors when restyled. Fresh configs use [resources/starship.toml](resources/starship.toml).
 2. **Shell.** Offer to switch a Bash login shell to zsh or upgrade Bash 3.
 3. **Build tools.** Offer the host compiler and linker as a separate choice. On macOS, opening the Xcode Command Line Tools dialog leaves a follow-up to finish the installation.
 4. **Core utilities.** On Debian and Ubuntu, report whether Nala is installed and offer it from the configured APT sources. Offer missing `curl`, `git`, `wget`, `fzf`, `gh`, `eza`, `dust`, `jq`, `fx`, and ripgrep (`rg`). An existing `exa` satisfies the `eza` check. `fx` can fall back to an upstream release binary.
