@@ -14,6 +14,7 @@
 #   7. Rust (via rustup), `cargo-binstall`, then `just`
 #   8. Neovim and Tree-sitter CLI
 #   9. a set of AI agent CLIs (only when `curl` is available)
+#  10. post-quantum SSH keys
 #
 # Everything here is written for bash 3.2+ and runs in a bash child
 # process -- `adaptive.sh` may be sourced from zsh, but the install logic
@@ -1672,7 +1673,7 @@ username.style_root|bold${root_style:+ ${root_style}}"
         fi
     fi
 
-    if ! confirm "Show username@hostname in two colors, with a bold username and dimmed @hostname?" n; then
+    if ! confirm "Show username@hostname in two colors, with a bold username and dimmed @hostname?"; then
         logc "    - kept the current Starship prompt"
         return 0
     fi
@@ -1994,13 +1995,13 @@ function bootstrap_step_bash() {
         if [ "${login_major}" = 3 ]; then
             question="Bash 3 detected. Install Bash 4 or newer and use it as your login shell?"
         fi
-        if ! confirm "${question}" n; then
+        if ! confirm "${question}"; then
             logc "    - Bash upgrade declined"
             return 0
         fi
 
         if is_mac && ! has_command brew && ! has_command port; then
-            if ! confirm "Install Homebrew to install Bash?" n; then
+            if ! confirm "Install Homebrew to install Bash?"; then
                 logc "    - Bash installation skipped because Homebrew setup was declined"
                 return 0
             fi
@@ -2022,7 +2023,7 @@ function bootstrap_step_bash() {
         BOOTSTRAP_INSTALLED+=("Bash")
     else
         logc "    - modern Bash is already installed at ${shell_path}"
-        if [ "${login_major}" = 3 ] && ! confirm "Bash 3 detected. Use ${shell_path} as your login shell?" n; then
+        if [ "${login_major}" = 3 ] && ! confirm "Bash 3 detected. Use ${shell_path} as your login shell?"; then
             logc "    - Bash login shell upgrade declined"
             return 0
         fi
@@ -2043,6 +2044,287 @@ function bootstrap_step_bash() {
             BOOTSTRAP_FAILED+=("login shell -> Bash")
             return 1
         fi
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Post-quantum SSH
+# ---------------------------------------------------------------------------
+
+# pq_ssh_supported
+#
+# Returns true when the active OpenSSH supports the hybrid ML-DSA-44 + Ed25519
+# key type. Early experimental builds used an incompatible key name with an
+# `@openssh.com` suffix, so only the exact final name counts.
+function pq_ssh_supported() {
+    has_command "ssh" || return 1
+    ssh -Q key 2> /dev/null | grep -Fxq 'ssh-mldsa44-ed25519'
+}
+
+# _pq_ssh_sshd
+#
+# Prints the path to an SSH server the bootstrap can manage. Fails on macOS and
+# NixOS, where the OS or its configuration owns the server.
+function _pq_ssh_sshd() {
+    if ! is_linux || is_nixos; then
+        return 1
+    fi
+    local candidate
+    # sshd lives in sbin, which is often missing from a regular user's PATH
+    for candidate in /usr/sbin/sshd /usr/local/sbin/sshd /usr/bin/sshd; do
+        if [ -x "${candidate}" ]; then
+            echo "${candidate}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# _pq_ssh_backports_suite
+#
+# Prints the backports suite to install OpenSSH from on Debian 13, whose own
+# release predates the key type. Fails on every other host.
+function _pq_ssh_backports_suite() {
+    local -r os_release="${ADAPTIVE_OS_RELEASE:-/etc/os-release}"
+    grep -qE '^ID="?debian"?$' "${os_release}" 2> /dev/null || return 1
+    grep -qE '^VERSION_CODENAME="?trixie"?$' "${os_release}" || return 1
+    echo "trixie-backports"
+}
+
+# _pq_ssh_apt_upgrade
+#
+# Upgrades the OpenSSH packages with APT, enabling Debian backports if needed.
+function _pq_ssh_apt_upgrade() {
+    local -r apt_dir="${ADAPTIVE_APT_DIR:-/etc/apt}"
+    local -a packages=(openssh-client) target=()
+    local suite
+    if _pq_ssh_sshd > /dev/null; then
+        packages+=(openssh-server)
+    fi
+
+    if suite="$(_pq_ssh_backports_suite)"; then
+        if ! grep -rqsE "^[^#]*${suite}" "${apt_dir}/sources.list" "${apt_dir}/sources.list.d"; then
+            logc "    - enabling {{BOLD}}${suite}{{RESET}} for a newer OpenSSH"
+            printf '%s\n' "Types: deb" "URIs: https://deb.debian.org/debian" "Suites: ${suite}" "Components: main" \
+                "Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg" \
+                | _bootstrap_privileged tee "${apt_dir}/sources.list.d/adaptive-${suite}.sources" > /dev/null || return 1
+        fi
+        target=(-t "${suite}")
+    fi
+
+    # An earlier step may have refreshed the index before backports existed
+    _bootstrap_privileged apt-get update || return 1
+    # --no-remove and --force-confold keep a remote host reachable: never drop
+    # a package to satisfy the upgrade or replace a customized sshd_config.
+    _bootstrap_privileged env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove \
+        -o Dpkg::Options::=--force-confold ${target[@]+"${target[@]}"} "${packages[@]}" < /dev/null
+}
+
+# _pq_ssh_upgrade
+#
+# Upgrades OpenSSH and returns true only when the result supports the key type.
+function _pq_ssh_upgrade() {
+    local mgr
+    mgr="$(host_pkg_manager)" || mgr=""
+    logc "    - upgrading {{BOLD}}{{BLUE}}OpenSSH{{RESET}} {{DIM}}(${mgr:-no package manager}){{RESET}}"
+
+    case "${mgr}" in
+        apt) _pq_ssh_apt_upgrade ;;
+        apk)
+            local pkg="openssh-client"
+            _pq_ssh_sshd > /dev/null && pkg="openssh"
+            pm_refresh apk || true
+            _bootstrap_privileged apk add --upgrade "${pkg}"
+            ;;
+        dnf|yum)
+            pm_install "${mgr}" openssh-clients && {
+                ! _pq_ssh_sshd > /dev/null || pm_install "${mgr}" openssh-server
+            }
+            ;;
+        brew|port|zypper|nix) pm_install "${mgr}" openssh ;;
+        *) return 1 ;;
+    esac || return 1
+
+    _bootstrap_refresh_path
+    hash -r
+    if ! pq_ssh_supported; then
+        if is_mac; then
+            logc "    - if Apple's {{BOLD}}ssh{{RESET}} is still active, put ${mgr}'s bin directory before /usr/bin in PATH"
+        fi
+        return 1
+    fi
+
+    # UseKeychain is an Apple extension that any other OpenSSH refuses to parse
+    local -r config="${HOME}/.ssh/config"
+    if is_mac && grep -qi '^[[:space:]]*UseKeychain' "${config}" 2> /dev/null \
+        && ! grep -qi '^[[:space:]]*IgnoreUnknown.*UseKeychain' "${config}"; then
+        logc "    - {{YELLOW}}WARN:{{RESET}} the new ssh rejects {{BOLD}}UseKeychain{{RESET}} in ~/.ssh/config until you add {{BOLD}}IgnoreUnknown UseKeychain{{RESET}} at the top"
+        BOOTSTRAP_TODO+=("add 'IgnoreUnknown UseKeychain' to the top of ~/.ssh/config")
+    fi
+}
+
+# _pq_ssh_can_upgrade
+#
+# Returns true when the bootstrap can safely upgrade OpenSSH by itself. Arch is
+# excluded because upgrading one package there can leave sshd unable to start.
+function _pq_ssh_can_upgrade() {
+    case "$(host_pkg_manager)" in
+        apt|apk|dnf|yum|brew|port|zypper|nix) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# _pq_ssh_host_key
+#
+# Prints the path to the SSH server's post-quantum host key.
+function _pq_ssh_host_key() {
+    echo "${ADAPTIVE_SSH_DIR:-/etc/ssh}/ssh_host_mldsa44_ed25519_key"
+}
+
+# _ssh_key_bits <key>
+#
+# Prints the size of an SSH key in bits, or 0 when it cannot be read.
+function _ssh_key_bits() {
+    local info
+    info="$(ssh-keygen -lf "${1:?key missing in call to _ssh_key_bits}" 2> /dev/null < /dev/null)" || info=""
+    info="${info%% *}"
+    echo "${info:-0}"
+}
+
+# _ssh_rename_key <from> <to>
+#
+# Renames a private key along with its public key and certificate.
+function _ssh_rename_key() {
+    local -r from="${1:?source missing in call to _ssh_rename_key}"
+    local -r to="${2:?target missing in call to _ssh_rename_key}"
+    local suffix
+    for suffix in "" .pub -cert.pub; do
+        [ -e "${from}${suffix}" ] || continue
+        _bootstrap_exec mv "${from}${suffix}" "${to}${suffix}" || return 1
+    done
+}
+
+# _pq_ssh_create_rsa_key
+#
+# Creates the RSA 4096 key for hosts that do not accept post-quantum keys. A
+# smaller existing key is renamed to `id_rsa_old`, and restored if the new key
+# is not created.
+function _pq_ssh_create_rsa_key() {
+    local -r key="${HOME}/.ssh/id_rsa" label="RSA 4096 SSH key"
+    local old="" n=1
+    if [ -e "${key}" ]; then
+        # Never overwrite a key retired earlier
+        old="${key}_old"
+        while [ -e "${old}" ] || [ -e "${old}.pub" ]; do
+            n=$((n + 1))
+            old="${key}_old${n}"
+        done
+        logc "    - renaming the existing {{BOLD}}id_rsa{{RESET}} to {{BOLD}}${old##*/}{{RESET}}"
+        if ! _ssh_rename_key "${key}" "${old}"; then
+            BOOTSTRAP_FAILED+=("${label}")
+            return 1
+        fi
+    fi
+
+    if ! _pq_ssh_create_key "${label}" "${key}" -t rsa -b 4096; then
+        if [ -n "${old}" ] && [ ! -e "${key}" ]; then
+            logc "    - restoring the previous {{BOLD}}id_rsa{{RESET}}"
+            _ssh_rename_key "${old}" "${key}"
+        fi
+        return 1
+    fi
+
+    BOOTSTRAP_TODO+=("add ${key}.pub to hosts without post-quantum support, like GitHub")
+    if [ -n "${old}" ]; then
+        BOOTSTRAP_TODO+=("use 'ssh -i ${old}' to reach hosts that only know the old RSA key")
+    fi
+}
+
+# _ssh_protect_private_keys
+#
+# Makes every private key in ~/.ssh readable only by its owner (mode 400). Keys
+# are recognized by content, so renamed keys count and config files do not.
+# Symlinks and files owned by someone else are left alone.
+function _ssh_protect_private_keys() {
+    local key changed=0 failed=0
+    for key in "${HOME}/.ssh/"*; do
+        if [ ! -f "${key}" ] || [ -L "${key}" ] || [ ! -O "${key}" ]; then
+            continue
+        fi
+        head -n 1 "${key}" 2> /dev/null | grep -q -- '^-----BEGIN .*PRIVATE KEY-----' || continue
+        [ -n "$(find "${key}" ! -perm 400)" ] || continue
+        if _bootstrap_exec chmod 400 "${key}"; then
+            changed=$((changed + 1))
+        else
+            failed=1
+        fi
+    done
+
+    if [ "${changed}" -gt 0 ]; then
+        logc "    - set {{BOLD}}${changed}{{RESET}} private SSH key(s) to mode 400"
+    fi
+    if [ "${failed}" -eq 1 ]; then
+        BOOTSTRAP_FAILED+=("private SSH key permissions")
+    fi
+}
+
+# _pq_ssh_create_key <label> <path> <ssh-keygen args...>
+#
+# Creates a key for this user. ssh-keygen asks for the passphrase itself.
+function _pq_ssh_create_key() {
+    local -r label="${1:?label missing in call to _pq_ssh_create_key}"
+    local -r key="${2:?path missing in call to _pq_ssh_create_key}"
+    shift 2
+    if [ ! -d "${HOME}/.ssh" ]; then
+        mkdir -p "${HOME}/.ssh" && chmod 700 "${HOME}/.ssh"
+    fi
+    logc "    - creating {{BOLD}}${key##*/}{{RESET}}"
+    if _bootstrap_exec ssh-keygen "$@" -f "${key}"; then
+        BOOTSTRAP_INSTALLED+=("${label}")
+    else
+        BOOTSTRAP_FAILED+=("${label}")
+        return 1
+    fi
+}
+
+# _pq_ssh_enable_server <sshd>
+#
+# Creates the post-quantum host key, checks that the server's own settings
+# allow the key type, and reloads it. A rejected configuration is never loaded.
+function _pq_ssh_enable_server() {
+    local -r sshd="${1:?sshd path missing in call to _pq_ssh_enable_server}"
+    local settings
+
+    if [ ! -e "$(_pq_ssh_host_key)" ]; then
+        logc "    - creating a post-quantum {{BOLD}}host key{{RESET}}"
+        # -A only adds the host keys that do not exist yet
+        _bootstrap_privileged ssh-keygen -A || return 1
+    fi
+
+    if ! settings="$(_bootstrap_privileged "${sshd}" -T)"; then
+        logc "    - {{YELLOW}}WARN:{{RESET}} sshd rejected its configuration, so it was not reloaded"
+        return 1
+    fi
+    if ! grep -qi '^hostkey .*mldsa44' <<< "${settings}" \
+        || ! grep -qi '^pubkeyacceptedalgorithms .*ssh-mldsa44-ed25519' <<< "${settings}"; then
+        logc "    - {{YELLOW}}WARN:{{RESET}} the settings in {{BOLD}}sshd_config{{RESET}} exclude post-quantum keys"
+        BOOTSTRAP_TODO+=("allow ssh-mldsa44-ed25519 in sshd_config")
+        return 1
+    fi
+
+    local unit
+    if has_command "systemctl"; then
+        # Debian names the unit ssh and most others name it sshd
+        for unit in ssh sshd; do
+            if systemctl is-active --quiet "${unit}.service"; then
+                _bootstrap_privileged systemctl reload-or-restart "${unit}.service"
+                return
+            fi
+        done
+    elif has_command "rc-service"; then
+        _bootstrap_privileged rc-service --ifstarted sshd reload
+    else
+        BOOTSTRAP_TODO+=("restart sshd to load its post-quantum host key")
     fi
 }
 
@@ -2432,11 +2714,105 @@ function bootstrap_step_ai_agents() {
     fi
 }
 
+# bootstrap_step_pq_ssh
+#
+# Step 10: checks for post-quantum (ML-DSA-44 + Ed25519) SSH support, a key for
+# this user, an RSA 4096 key for hosts that are not ready for it (like GitHub),
+# and a host key for the SSH server, then offers whatever is missing.
+# Linux gets all three. macOS gets outgoing logins only, and other systems are
+# not implemented yet.
+function bootstrap_step_pq_ssh() {
+    logc "\n{{BOLD}}10. Post-quantum SSH{{RESET}}"
+    if ! is_linux && ! is_mac; then
+        local name
+        name="$(os)"
+        is_windows && name="Windows"
+        logc "    - skipped: not yet implemented on {{BOLD}}${name}{{RESET}}"
+        return 0
+    fi
+    if is_mac; then
+        logc "    - {{DIM}}covers logging in to other hosts; accepting logins is not yet implemented on macOS{{RESET}}"
+    fi
+
+    local -r user_key="${HOME}/.ssh/id_mldsa44_ed25519" rsa_key="${HOME}/.ssh/id_rsa"
+    local -a missing=()
+    local sshd="" needs_upgrade=0 needs_server=0 needs_user_key=0 needs_rsa_key=0
+    sshd="$(_pq_ssh_sshd)" || sshd=""
+
+    if ! pq_ssh_supported; then
+        needs_upgrade=1
+        missing+=("an OpenSSH version that supports these keys")
+    fi
+    if [ ! -e "${user_key}" ]; then
+        needs_user_key=1
+        missing+=("a post-quantum key for logging in to other hosts")
+    fi
+    if [ ! -e "${rsa_key}" ]; then
+        needs_rsa_key=1
+        missing+=("an RSA 4096 key for hosts that do not accept post-quantum keys")
+    elif [ "$(_ssh_key_bits "${rsa_key}")" -lt 4096 ]; then
+        needs_rsa_key=1
+        missing+=("an RSA 4096 key to replace your id_rsa, which will be renamed to id_rsa_old")
+    fi
+    if [ -n "${sshd}" ] && [ ! -e "$(_pq_ssh_host_key)" ]; then
+        missing+=("a host key for this SSH server")
+        needs_server=1
+    fi
+    # An upgraded server also needs its settings checked and reloading
+    if [ -n "${sshd}" ] && [ "${needs_upgrade}" -eq 1 ]; then
+        needs_server=1
+    fi
+
+    if [ "${#missing[@]}" -eq 0 ]; then
+        logc "    - post-quantum SSH keys are already enabled"
+        _ssh_protect_private_keys
+        return 0
+    fi
+
+    logc "    - missing:"
+    _bootstrap_list "${missing[@]}"
+    if [ "${needs_upgrade}" -eq 1 ] && ! _pq_ssh_can_upgrade; then
+        logc "    - upgrade OpenSSH yourself, then run {{BOLD}}adaptive_bootstrap{{RESET}} again"
+        BOOTSTRAP_TODO+=("upgrade OpenSSH for post-quantum keys")
+        return 0
+    fi
+    confirm "Enable post-quantum SSH keys (ML-DSA-44 + Ed25519), with an RSA 4096 fallback?" || return 0
+
+    # The fallback works with any OpenSSH, so it does not depend on the upgrade
+    if [ "${needs_rsa_key}" -eq 1 ]; then
+        _pq_ssh_create_rsa_key
+    fi
+
+    if [ "${needs_upgrade}" -eq 1 ]; then
+        if ! _pq_ssh_upgrade; then
+            logc "    - {{YELLOW}}WARN:{{RESET}} could not get an OpenSSH version that supports post-quantum keys"
+            BOOTSTRAP_FAILED+=("post-quantum SSH")
+            _ssh_protect_private_keys
+            return 0
+        fi
+        BOOTSTRAP_INSTALLED+=("OpenSSH upgrade")
+    fi
+
+    if [ "${needs_server}" -eq 1 ]; then
+        if _pq_ssh_enable_server "${sshd}"; then
+            BOOTSTRAP_INSTALLED+=("post-quantum SSH host key")
+        else
+            BOOTSTRAP_FAILED+=("post-quantum SSH host key")
+        fi
+    fi
+
+    if [ "${needs_user_key}" -eq 1 ] && _pq_ssh_create_key "post-quantum SSH key" "${user_key}" -t mldsa44-ed25519; then
+        BOOTSTRAP_TODO+=("add ${user_key}.pub to the hosts that support it")
+    fi
+
+    _ssh_protect_private_keys
+}
+
 # adaptive_bootstrap_run [running_bash_version]
 #
 # Runs the interactive first-run setup for Starship, the login shell,
-# build tools, core utilities, uv, JavaScript, Rust, just, Neovim, Tree-sitter CLI and
-# AI agents. Returns non-zero when a requested step fails.
+# build tools, core utilities, uv, JavaScript, Rust, just, Neovim, Tree-sitter CLI,
+# AI agents and post-quantum SSH. Returns non-zero when a requested step fails.
 function adaptive_bootstrap_run() {
     local where
     where="$(os)"
@@ -2461,6 +2837,7 @@ function adaptive_bootstrap_run() {
     _bootstrap_offer_just
     bootstrap_step_neovim
     bootstrap_step_ai_agents
+    bootstrap_step_pq_ssh
 
     if [ "${#BOOTSTRAP_INSTALLED[@]}" -gt 0 ] || [ "${#BOOTSTRAP_FAILED[@]}" -gt 0 ] || [ "${#BOOTSTRAP_TODO[@]}" -gt 0 ]; then
         logc ""

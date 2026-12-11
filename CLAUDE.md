@@ -35,9 +35,12 @@ Adaptive Shell provides system configuration, environment setup, and shell utili
 7. **Rust and just.** Offer Rust or the missing `cargo-binstall`. An accepted `cargo-binstall` install updates stable Rust and Cargo, then builds with `rustup run stable cargo`. This step relies on the previously offered build tools. After the Rust offer, ask whether to install `just` if it is missing. Prefer `cargo binstall just`, then the host package manager or the official installer.
 8. **Neovim.** Warn when the active `nvim` is older than v0.12.0 and offer a stable upgrade or a fresh install. Offer Tree-sitter CLI (`tree-sitter`) when missing or older than 0.26.1, including on hosts with modern Neovim. Prefer upstream archives where supported, verify the new binaries before activating them, and give them PATH precedence.
 9. **AI agents.** Offer the missing Claude Code, Codex, OpenCode, Antigravity, and Pi CLIs when `curl` is available.
-10. **Prompt editing.** Offer Ctrl+X Ctrl+E in the interactive caller shell and store acceptance in `~/.adaptive-prompt-edit`. The offer is skipped when `edit_prompt` is already available or `zoxide` is installed.
+10. **Post-quantum SSH.** Check for OpenSSH support for `ssh-mldsa44-ed25519`, the user key `~/.ssh/id_mldsa44_ed25519`, an RSA 4096 fallback key (`~/.ssh/id_rsa`, renaming a smaller existing key to `id_rsa_old`) for hosts such as GitHub, and a host key when a Linux SSH server is installed. Offer whatever is missing, and set private keys in `~/.ssh` to mode 400. Debian 13 installs OpenSSH from `trixie-backports`. Arch gets a follow-up because upgrading one package there is unsafe. macOS covers outgoing logins through Homebrew or MacPorts. Windows and other systems report that the step is not yet implemented.
+11. **Prompt editing.** Offer Ctrl+X Ctrl+E in the interactive caller shell and store acceptance in `~/.adaptive-prompt-edit`. The offer is skipped when `edit_prompt` is already available or `zoxide` is installed.
 
 Managed Neovim and Tree-sitter releases live under `~/.local/share/adaptive/`. `use_adaptive_editor_paths` activates them during startup and refreshes PATH in the caller after a manual bootstrap. It also recognizes tree-hugger installed separately with `install_tree_hugger`.
+
+Every `confirm` prompt defaults to Yes. Do not pass `n` as the default.
 
 The Bash child reports installs, failures, and follow-ups under `Installed`, `Failed`, and `To do`. Indent status bullets under numbered sections by four spaces. Route host-changing installer commands through `_bootstrap_exec` so [bootstrap tests](tests/unit/bootstrap.test.ts) can record calls and mock failures.
 

@@ -106,7 +106,7 @@ function _adaptive_prompt_edit() {
         return
     fi
 
-    logc "\n{{BOLD}}10. Prompt editing{{RESET}}"
+    logc "\n{{BOLD}}11. Prompt editing{{RESET}}"
     if [[ "$-" != *i* ]]; then
         logc "    - skipped because prompt editing requires an interactive shell"
         return 0
@@ -126,7 +126,7 @@ function _adaptive_prompt_edit() {
             question="Enable Ctrl+X Ctrl+E to edit and run the current command (Bash 3)?"
         fi
         source "${ADAPTIVE_SHELL}/utils/interactive.sh" || return
-        if ! confirm "${question}" n; then
+        if ! confirm "${question}"; then
             logc "    - prompt editing is disabled"
             return 0
         fi
@@ -179,7 +179,8 @@ function _adaptive_report_cmd_e() {
 # Runs the host setup from utils/bootstrap.sh: asks, in turn, whether to
 # install Starship, switch a bash login shell to zsh or upgrade Bash 3, the
 # build tools, core utilities, uv, Node.js and npm, Bun, Rust, just, Neovim and
-# Tree-sitter CLI, and the AI agent CLIs, and enable prompt editing.
+# Tree-sitter CLI, the AI agent CLIs, and post-quantum SSH keys, and enable
+# prompt editing.
 #
 # With `--first-run` (how adaptive_setup calls it) it runs at most once
 # per host -- `~/.adaptive-initialized` records that it has run. Called
