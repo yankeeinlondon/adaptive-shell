@@ -67,6 +67,8 @@ is_nixos() { [[ "${host}" == "nixos" ]]; }
 id() { if [[ "$1" == "-u" ]]; then echo ${uid}; else command id "$@"; fi; }
 _bootstrap_refresh_path() { :; }
 _nix_profile_verb() { echo add; }
+node() { echo v24.0.0; }
+_npm_global_writable() { return 0; }
 _nixos_runs_generic_binaries() { [[ -n "\${MOCK_NIX_LD:-}" ]]; }
 
 _bootstrap_exec() {
@@ -652,8 +654,7 @@ install_cargo_binstall`
       ['claude', 'https://claude.ai/install.sh', 'bash'],
       ['codex', 'https://chatgpt.com/codex/install.sh', 'sh'],
       ['opencode', 'https://opencode.ai/install', 'bash'],
-      ['agy', 'https://antigravity.google/cli/install.sh', 'bash'],
-      ['pi', 'https://pi.dev/install.sh', 'sh']
+      ['agy', 'https://antigravity.google/cli/install.sh', 'bash']
     ])('installs %s with its official installer on Linux', (agent, url, interpreter) => {
       const result = runBootstrap({ script: `install_ai_agent ${agent}`, commands: ['curl'] })
 
@@ -666,8 +667,7 @@ install_cargo_binstall`
     it.each([
       ['claude', 'https://claude.ai/install.ps1'],
       ['codex', 'https://chatgpt.com/codex/install.ps1'],
-      ['agy', 'https://antigravity.google/cli/install.ps1'],
-      ['pi', 'https://pi.dev/install.ps1']
+      ['agy', 'https://antigravity.google/cli/install.ps1']
     ])('installs %s with its PowerShell installer on Windows', (agent, url) => {
       const result = runBootstrap({
         script: `install_ai_agent ${agent}`,
@@ -718,28 +718,34 @@ install_cargo_binstall`
       expect(result.stderr).toContain('programs.nix-ld.enable = true;')
     })
 
-    it('installs Pi with npm when Node >= 22.19 is present and the npm prefix is writable', () => {
-      const result = runBootstrap({
-        script: `
-node() { echo v24.1.0; }
-_npm_global_writable() { return 0; }
-install_ai_agent pi`,
-        commands: ['curl', 'node', 'npm']
-      })
+    it.each(['linux', 'mac', 'windows'] as const)('installs Pi with npm on %s', (host) => {
+      const result = runBootstrap({ host, script: 'install_ai_agent pi', commands: ['curl', 'node', 'npm'] })
 
+      expect(result.code).toBe(0)
       expect(result.calls).toEqual(['npm install -g --ignore-scripts @earendil-works/pi-coding-agent'])
     })
 
-    it('uses the Pi installer when Node is too old', () => {
+    it('installs Pi as root when the npm prefix is not writable', () => {
       const result = runBootstrap({
-        script: `
-node() { echo v22.18.0; }
-_npm_global_writable() { return 0; }
-install_ai_agent pi`,
-        commands: ['curl', 'node', 'npm']
+        script: '_npm_global_writable() { return 1; }; install_ai_agent pi',
+        commands: ['curl', 'node', 'npm', 'sudo']
       })
 
-      expect(result.calls[0]).toContain('https://pi.dev/install.sh')
+      expect(result.calls).toEqual([
+        expect.stringMatching(/^sudo env PATH=.* npm install -g --ignore-scripts @earendil-works\/pi-coding-agent$/)
+      ])
+    })
+
+    it.each([
+      ['Node is older than 24', 'v22.19.0', ['curl', 'node', 'npm']],
+      ['npm is missing', 'v24.0.0', ['curl', 'node']],
+      ['Node is missing', 'v24.0.0', ['curl']]
+    ])('never runs the interactive Pi installer when %s', (_, version, commands) => {
+      const result = runBootstrap({ script: `node() { echo ${version}; }; install_ai_agent pi`, commands })
+
+      expect(result.code).toBe(1)
+      expect(result.calls).toEqual([])
+      expect(result.stderr).toContain('Node.js 24')
     })
 
     it('reports failure when the installer download fails', () => {
@@ -1229,6 +1235,78 @@ ${runJavaScriptStep}`
         'sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y npm'
       ])
       expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: Node.js\nFailed: npm')
+    })
+
+    describe('Node.js 24', () => {
+      const oldNode = `${recordInstalls}
+NODE=v20.19.2
+node() { echo "$NODE"; }
+export N_PREFIX="$HOME"
+confirm() { echo "ASKED: $1"; return 0; }
+eval "installing_$(declare -f _bootstrap_exec)"
+_bootstrap_exec() {
+  installing__bootstrap_exec "$@" || return
+  case "$*" in
+    *'npm install -g n') MOCK_COMMANDS+='n ' ;;
+    *' 24') NODE=v24.1.0 ;;
+  esac
+}`
+      const installed = ['node', 'npm', 'bun', 'curl', 'apt-get', 'sudo']
+      const n24 = expect.stringMatching(/^(\S+\/)?n 24$/)
+
+      it('upgrades a freshly installed Node.js without another question', () => {
+        const result = runBootstrap({ commands: ['bun', 'curl', 'apt-get', 'sudo'], script: `${oldNode}\n${runJavaScriptStep}` })
+        expect(result.stdout).toBe('ASKED: Install Node.js and npm?\n')
+        expect(result.calls.slice(-2)).toEqual(['npm install -g n', n24])
+        expect(result.stderr).toContain('Node.js 24')
+        expect(result.code).toBe(0)
+      })
+
+      it('asks before upgrading an existing Node.js', () => {
+        const result = runBootstrap({ commands: installed, script: `${oldNode}\n${runJavaScriptStep}` })
+        expect(result.stdout).toBe('ASKED: Upgrade to Node.js 24?\n')
+        expect(result.calls).toEqual(['npm install -g n', n24])
+      })
+
+      it('keeps an existing Node.js when declined', () => {
+        const result = runBootstrap({ commands: installed, script: `${oldNode}\nconfirm() { return 1; }\n${runJavaScriptStep}` })
+        expect(result.calls).toEqual([])
+        expect(result.code).toBe(0)
+      })
+
+      it('reuses an installed n', () => {
+        const result = runBootstrap({ commands: [...installed, 'n'], script: `${oldNode}\n${runJavaScriptStep}` })
+        expect(result.calls).toEqual([n24])
+      })
+
+      it('uses root when the prefixes are not writable', () => {
+        const result = runBootstrap({
+          commands: installed,
+          script: `${oldNode}\n_npm_global_writable() { return 1; }\nexport N_PREFIX=/nonexistent\n${runJavaScriptStep}`
+        })
+        expect(result.calls).toEqual([
+          expect.stringMatching(/^sudo env PATH=.* npm install -g n$/),
+          expect.stringMatching(/^sudo env PATH=.* N_PREFIX=\/nonexistent (\S+\/)?n 24$/)
+        ])
+      })
+
+      it('reports an older node that still comes first in PATH', () => {
+        const result = runBootstrap({ commands: installed, script: `${oldNode}\nnode() { echo v20.0.0; }\n${runJavaScriptStep}` })
+        expect(result.code).toBe(1)
+        expect(result.stderr).toContain('comes before')
+      })
+
+      it('leaves Node.js 24 and newer alone', () => {
+        const result = runBootstrap({ commands: installed, script: `${oldNode}\nNODE=v26.0.0\n${runJavaScriptStep}` })
+        expect(result.calls).toEqual([])
+        expect(result.stdout).toBe('')
+      })
+
+      it.each([['windows', ''], ['nixos', ''], ['linux', 'apk']] as const)('does not use n on %s %s', (host, manager) => {
+        const result = runBootstrap({ host, commands: installed, env: { ADAPTIVE_PKG_MANAGER: manager }, script: `${oldNode}\n${runJavaScriptStep}` })
+        expect(result.calls).toEqual([])
+        expect(result.stdout).toBe('')
+      })
     })
 
     it.each([

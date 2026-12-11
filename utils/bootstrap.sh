@@ -822,6 +822,63 @@ function install_node_and_npm_for_host() {
     has_command "node" && has_command "npm"
 }
 
+# npm_install_global <npm install args...>
+#
+# Installs npm packages globally without prompting, as root when the global
+# prefix belongs to root.
+function npm_install_global() {
+    if _npm_global_writable || is_windows; then
+        _bootstrap_exec npm install -g "$@" < /dev/null
+    else
+        # sudo resets PATH, which can select the distro's older Node.js
+        _bootstrap_privileged env "PATH=${PATH}" npm install -g "$@" < /dev/null
+    fi
+}
+
+# _node_upgrade_supported
+#
+# Returns true when `n` can install Node.js here. It does not support Windows,
+# and its Node.js builds do not run on NixOS or on musl systems like Alpine.
+function _node_upgrade_supported() {
+    if is_windows || is_nixos || [ "$(host_pkg_manager)" = apk ]; then
+        return 1
+    fi
+    has_command "node" && has_command "npm"
+}
+
+# upgrade_node_to_24
+#
+# Makes Node.js 24 the default with `n`, since many distros still ship an older
+# release. Returns true only when the active `node` is 24 or newer.
+function upgrade_node_to_24() {
+    _node_at_least 24 0 && return 0
+
+    logc "    - upgrading {{BOLD}}{{BLUE}}Node.js{{RESET}} to version 24 {{DIM}}(n){{RESET}}"
+    # n downloads Node.js with either of these
+    if ! has_command "curl" && ! has_command "wget"; then
+        install_core_util curl || return 1
+    fi
+    if ! has_command "n"; then
+        npm_install_global n || return 1
+        _bootstrap_refresh_path
+        hash -r
+    fi
+
+    local n_bin
+    n_bin="$(type -P n)" || n_bin="n"
+    if [ -w "${N_PREFIX:-/usr/local}" ]; then
+        _bootstrap_exec "${n_bin}" 24 < /dev/null || return 1
+    else
+        _bootstrap_privileged env "PATH=${PATH}" "N_PREFIX=${N_PREFIX:-/usr/local}" "${n_bin}" 24 < /dev/null || return 1
+    fi
+    hash -r
+
+    if ! _node_at_least 24 0; then
+        logc "    - {{YELLOW}}WARN:{{RESET}} an older {{BOLD}}node{{RESET}} comes before ${N_PREFIX:-/usr/local}/bin in PATH"
+        return 1
+    fi
+}
+
 # install_bun_for_host
 #
 # Installs Bun with its standalone installer or from nixpkgs on NixOS.
@@ -1311,17 +1368,13 @@ function install_ai_agent() {
             fi
             ;;
         pi)
-            # Pi's own installer ends by asking "Start pi now? [Y/n]" on the
-            # terminal and launching it -- in the middle of shell startup.
-            # When a new enough Node is already here, install with npm.
-            if _node_at_least 22 19 && _npm_global_writable; then
-                _bootstrap_exec npm install -g --ignore-scripts @earendil-works/pi-coding-agent || rc=$?
-            elif is_windows; then
-                _run_powershell_installer "https://pi.dev/install.ps1" || rc=$?
-            else
-                logc "      {{DIM}}the Pi installer may offer to start pi when done -- answer {{BOLD}}n{{RESET}}{{DIM}} to continue setup{{RESET}}"
-                _run_remote_script "https://pi.dev/install.sh" sh || rc=$?
+            # Pi's own installer asks questions on /dev/tty, where input
+            # cannot be redirected, so only ever install it with npm.
+            if ! has_command "npm" || ! _node_at_least 24 0; then
+                logc "      Pi needs {{BOLD}}Node.js 24{{RESET}} or newer and {{BOLD}}npm{{RESET}}. Run {{BOLD}}{{BLUE}}adaptive_bootstrap{{RESET}} again after installing them"
+                return 1
             fi
+            npm_install_global --ignore-scripts @earendil-works/pi-coding-agent || rc=$?
             ;;
         *)
             logc "    - {{RED}}ERROR:{{RESET}} unknown AI agent {{BOLD}}${agent}{{RESET}}"
@@ -2491,10 +2544,13 @@ function bootstrap_step_uv() {
 # each outcome so a partial installation is visible in the summary.
 function bootstrap_offer_node_and_npm() {
     local -a missing=()
+    local had_node=0
     has_command "node" || missing+=(node)
     has_command "npm" || missing+=(npm)
+    has_command "node" && had_node=1
     if [ "${#missing[@]}" -eq 0 ]; then
         logc "    - {{BOLD}}Node.js{{RESET}} and {{BOLD}}npm{{RESET}} are already installed"
+        _bootstrap_offer_node_24
         return 0
     fi
 
@@ -2518,11 +2574,46 @@ function bootstrap_offer_node_and_npm() {
             BOOTSTRAP_FAILED+=("${label}")
         fi
     done
+
+    # Accepting a fresh Node.js covers the version too. One that was already
+    # here is the user's own, so ask before replacing it.
+    if [ "${had_node}" -eq 1 ]; then
+        _bootstrap_offer_node_24
+    else
+        _bootstrap_upgrade_node
+    fi
+}
+
+# _bootstrap_offer_node_24
+#
+# Offers Node.js 24 when the installed version is older.
+function _bootstrap_offer_node_24() {
+    if ! _node_upgrade_supported || _node_at_least 24 0; then
+        return 0
+    fi
+    logc "    - {{YELLOW}}Node.js $(node --version 2> /dev/null) is older than v24{{RESET}}"
+    confirm "Upgrade to Node.js 24?" || return 0
+    _bootstrap_upgrade_node
+}
+
+# _bootstrap_upgrade_node
+#
+# Upgrades an older Node.js to version 24 and records the outcome.
+function _bootstrap_upgrade_node() {
+    if ! _node_upgrade_supported || _node_at_least 24 0; then
+        return 0
+    fi
+    if upgrade_node_to_24; then
+        BOOTSTRAP_INSTALLED+=("Node.js 24")
+    else
+        BOOTSTRAP_FAILED+=("Node.js 24")
+    fi
 }
 
 # bootstrap_step_javascript
 #
-# Step 6: checks Node.js and npm together and offers Bun separately.
+# Step 6: checks Node.js and npm together, moves Node.js to version 24, and
+# offers Bun separately.
 function bootstrap_step_javascript() {
     logc "\n{{BOLD}}6. JavaScript{{RESET}}"
     bootstrap_offer_node_and_npm
