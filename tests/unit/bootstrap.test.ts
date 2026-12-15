@@ -2080,6 +2080,7 @@ pq_ssh_supported() { [ "$SUPPORTED" = 1 ]; }
 eval "real_$(declare -f _pq_ssh_capable_dir)"
 _pq_ssh_capable_dir() { return 1; }
 unset SSH_AUTH_SOCK GIT_SSH_COMMAND GIT_SSH
+ssh() { [ "$1" = -G ] || command ssh "$@"; }
 _pq_ssh_sshd() { echo /usr/sbin/sshd; }
 host_pkg_manager() { echo apt; }
 systemctl() { [[ "$*" == *" ssh.service" ]]; }
@@ -2190,41 +2191,54 @@ echo "TODO: \${BOOTSTRAP_TODO[*]:-}"`
       expect(result.calls).toEqual([expect.stringContaining('-t rsa -b 4096')])
     })
 
-    /** Really moves and creates files; the old pair holds "old". */
+    /** Simulates creating and verifying a staged RSA key pair. */
     const smallRsaKey = `
 _bootstrap_exec() {
   case "$1" in
-    mv) mv "$2" "$3" ;;
-    ssh-keygen) [ -z "\${KEYGEN_FAILS:-}" ] && echo new | tee "\${!#}" > "\${!#}.pub" ;;
+    chmod) "$@" ;;
+    ssh-keygen)
+      echo new > "\${!#}"
+      [ -z "\${KEYGEN_FAILS:-}" ] || return 1
+      echo 'ssh-rsa NEW comment' > "\${!#}.pub"
+      ;;
   esac
 }
 user_key; host_key; BITS=2048
-echo old | tee "$HOME/.ssh/id_rsa" > "$HOME/.ssh/id_rsa.pub"`
+_ssh_key_bits() { case "$1" in */adaptive-rsa-4096/*) echo 4096 ;; *) echo "$BITS" ;; esac; }
+ssh-keygen() { echo "ssh-rsa \${DERIVED_KEY:-NEW}"; }
+echo old | tee "$HOME/.ssh/id_rsa" "$HOME/.ssh/id_rsa-cert.pub" > "$HOME/.ssh/id_rsa.pub"`
     const showKeys = `
 bootstrap_step_pq_ssh
-for f in "$HOME"/.ssh/id_rsa*; do echo "\${f##*/}=$(cat "$f")"; done`
+for f in "$HOME"/.ssh/id_rsa*; do echo "\${f##*/}=$(cat "$f")"; done
+staged="$(_pq_ssh_staged_rsa_key)"
+if _pq_ssh_staged_rsa_ready "$staged"; then cat "$staged.pub"; elif [ ! -e "\${staged%/*}" ]; then echo "NO STAGING DIRECTORY"; fi`
 
-    it('renames a smaller RSA key to id_rsa_old', () => {
+    it('stages the replacement and preserves the active private key, public key and certificate', () => {
       const result = runPqStep(`${smallRsaKey}${showKeys}`)
-      expect(result.stdout).toContain('id_rsa=new\nid_rsa.pub=new\nid_rsa_old=old\nid_rsa_old.pub=old\n')
-      expect(result.stdout).toContain('id_rsa_old')
-      expect(result.stderr).toContain('will be renamed to id_rsa_old')
+      expect(result.stdout).toContain('id_rsa=old\nid_rsa-cert.pub=old\nid_rsa.pub=old\nssh-rsa NEW comment\n')
+      expect(result.stdout).toContain('verify access with the new key before selecting it')
     })
 
-    it('never overwrites an earlier id_rsa_old', () => {
-      const result = runPqStep(`${smallRsaKey}; echo first > "$HOME/.ssh/id_rsa_old"${showKeys}`)
-      expect(result.stdout).toContain('id_rsa_old=first\nid_rsa_old2=old\n')
+    it('reuses an already verified staged RSA key', () => {
+      const result = runPqStep(`${smallRsaKey}
+bootstrap_step_pq_ssh
+echo SECOND
+KEYGEN_FAILS=1
+${showKeys}`)
+      const second = result.stdout.split('SECOND')[1]
+      expect(second).not.toContain('ASKED:')
+      expect(second).toContain('ssh-rsa NEW comment')
     })
 
-    it('restores the old RSA key when the new one is not created', () => {
-      const result = runPqStep(`${smallRsaKey}; KEYGEN_FAILS=1${showKeys}`)
-      expect(result.stdout).toContain('id_rsa=old\nid_rsa.pub=old\nINSTALLED')
+    it.each(['KEYGEN_FAILS=1', 'DERIVED_KEY=OTHER'])('cleans up incomplete staging (%s) and preserves the current pair', setup => {
+      const result = runPqStep(`${smallRsaKey}; ${setup}${showKeys}`)
+      expect(result.stdout).toContain('id_rsa=old\nid_rsa-cert.pub=old\nid_rsa.pub=old\nNO STAGING DIRECTORY')
       expect(result.stdout).toContain('FAILED: RSA 4096 SSH key')
     })
 
-    it('does not rename the RSA key when declined', () => {
+    it('does not stage an RSA key when declined', () => {
       const result = runPqStep(`${smallRsaKey}; confirm() { return 1; }${showKeys}`)
-      expect(result.stdout).toContain('id_rsa=old\nid_rsa.pub=old\nINSTALLED')
+      expect(result.stdout).toContain('id_rsa=old\nid_rsa-cert.pub=old\nid_rsa.pub=old\nNO STAGING DIRECTORY')
     })
 
     it('still creates the RSA key when the OpenSSH upgrade fails', () => {
@@ -2306,9 +2320,28 @@ mkdir -p "$HOME/.ssh"`
       expect(result.stdout).not.toContain('UseKeychain')
     })
 
-    it.each([['', true], ['IgnoreUnknown UseKeychain', false]])('checks the macOS ssh config for UseKeychain (%j)', (line, warns) => {
-      const result = runPqStep(`${mac}; printf '${line}\\n  UseKeychain yes\\n' > "$HOME/.ssh/config"; bootstrap_step_pq_ssh`, { host: 'mac' })
-      expect(result.stdout.includes('IgnoreUnknown UseKeychain')).toBe(warns)
+    it('reports how to handle UseKeychain rejected by the upgraded client', () => {
+      const result = runPqStep(`${mac}
+ssh() {
+  [ "$SUPPORTED" -eq 0 ] && return 0
+  echo "/example/config: line 1: Bad configuration option: usekeychain" >&2
+  return 255
+}
+bootstrap_step_pq_ssh`, { host: 'mac' })
+      expect(result.stdout).toContain('IgnoreUnknown UseKeychain')
+      expect(result.calls).toEqual(['brew openssh'])
+    })
+
+    it('reports malformed included configuration before changing SSH', () => {
+      const result = runPqStep(`
+printf 'Include "%s"\\n' "$HOME/.ssh/extra.conf" > "$HOME/.ssh/config"
+echo 'ssh-mldsa44-ed25519 AAAA' > "$HOME/.ssh/extra.conf"
+ssh() { command ssh -F "$HOME/.ssh/config" "$@"; }
+bootstrap_step_pq_ssh`)
+      expect(result.stderr).toMatch(/extra\.conf: line 1: Bad configuration option: ssh-mldsa44-ed25519/)
+      expect(result.stdout).toContain('FAILED: SSH client configuration')
+      expect(result.stdout).not.toContain('ASKED:')
+      expect(result.calls).toEqual([])
     })
 
     it('does not reload a server that rejects its configuration', () => {
@@ -2379,6 +2412,25 @@ echo "SOURCE: $(cat "$SHIM/../source")"
         expect(result.stdout).toMatch(/SOURCE: \S+\/new\n/)
         expect(result.stdout).toContain('LINKED')
         expect(result.stdout).toContain('INSTALLED: post-quantum SSH tools on PATH')
+      })
+
+      it('does not replace the active tools when the candidate rejects the config', () => {
+        const result = runPqStep(`${fakes}
+openssh old old ssh
+openssh new pq ssh
+cat >> "$HOME/new/ssh" <<'SSH'
+if [ "$1" = -G ]; then
+  echo "/example/config: line 4: Bad configuration option: usekeychain" >&2
+  exit 255
+fi
+SSH
+PATH="$HOME/old:$HOME/new:$BASE_PATH"
+bootstrap_pq_ssh_precedence
+echo "ACTIVE: $(type -P ssh)"
+[ -e "$SHIM" ] || echo "NO SHIMS"`)
+        expect(result.stderr).toContain('/example/config: line 4:')
+        expect(result.stdout).toMatch(/ACTIVE: \S+\/old\/ssh/)
+        expect(result.stdout).toContain('NO SHIMS')
       })
 
       it('finds a single shadowed tool even when ssh itself is current', () => {
@@ -2531,16 +2583,23 @@ remote() {
   mkdir -p "$HOME/remote/$1/.ssh"
   printf "$2" > "$HOME/remote/$1/.ssh/authorized_keys"
 }
-ssh() { [ "$1" = -G ] && cat "$HOME/g/$2"; }
+ssh() { [ "$1" = -G ] && { [ "\${!#}" = git@github.com ] || cat "$HOME/g/\${!#}"; }; }
+ssh-keygen() {
+  local kind blob
+  read -r kind blob < "\${!#}" || return 1
+  printf '4096 SHA256:%s test (%s)\\n' "$blob" "$kind"
+}
 _bootstrap_exec() {
   recording__bootstrap_exec "$@" || return
   [ "$1" = ssh ] || return 0
   shift
-  local key="" alias="" accepted
+  local key="" alias="" accepted debug_log="" fingerprint
   while [ $# -gt 0 ]; do
     case "$1" in
       -i) key="$2"; shift 2 ;;
       -o) shift 2 ;;
+      -E) debug_log="$2"; shift 2 ;;
+      -T|-v|--) shift ;;
       *) alias="$1"; shift; break ;;
     esac
   done
@@ -2550,6 +2609,20 @@ _bootstrap_exec() {
   if [ -e "$home/no-pq" ] && [ "\${key##*/}" = id_mldsa44_ed25519 ] || ! grep -qxF "$accepted" "$home/.ssh/authorized_keys"; then
     echo "$alias: Permission denied (publickey)." >&2
     return 255
+  fi
+  if [ -n "$debug_log" ]; then
+    fingerprint="\${accepted#* }"
+    if [ -e "$home/other-rsa" ] && [[ "$key" == */id_rsa ]]; then
+      fingerprint=OTHER
+    fi
+    if [ ! -e "$home/reused-connection" ]; then
+      printf 'debug1: Server accepts key: %s RSA SHA256:%s explicit\\r\\n' "$key" "$fingerprint" >> "$debug_log"
+      [ ! -e "$home/partial-auth" ] || return 255
+      if [ -e "$home/alternate-private-key" ]; then
+        printf 'debug1: Trying private key: another-key\\r\\n' >> "$debug_log"
+      fi
+      printf 'Authenticated to %s ([10.0.0.2]:22) using "publickey".\\r\\n' "$alias" >> "$debug_log"
+    fi
   fi
   HOME="$home" sh -c "$*"
 }
@@ -2592,8 +2665,8 @@ echo "== prompt"; cat "$HOME/${PROMPT}"`)
         expect(result.stdout).toContain('== plain\nssh-ed25519 X\nssh-rsa OLD\nssh-rsa NEW\nssh-mldsa44-ed25519 PQ\n==')
         expect(result.stdout).toContain('== stranger\nssh-ed25519 OTHER\n==')
 
-        expect(stderr).toMatch(/home\S*: post-quantum and RSA 4096 keys added/)
-        expect(stderr).toMatch(/legacy\S*: RSA 4096 key added/)
+        expect(stderr).toMatch(/home\S*: post-quantum and RSA 4096 keys verified/)
+        expect(stderr).toMatch(/legacy\S*: RSA 4096 key verified/)
         expect(stderr).toMatch(/stranger\S*: \S*does not accept id_rsa_old/)
         expect(stderr).toMatch(/could not update \S*gone/)
 
@@ -2611,10 +2684,62 @@ host home 10.0.0.2 '~/.ssh/id_rsa'
 remote home 'ssh-rsa OLD\\n'
 bootstrap_pq_ssh_hosts`)
         const ssh = result.calls.filter(call => call.startsWith('ssh '))
-        expect(ssh).toHaveLength(2)
-        expect(ssh[0]).toMatch(/-o IdentitiesOnly=yes -i \S+\/id_rsa_old home sh -c /)
+        expect(ssh).toHaveLength(3)
+        expect(ssh[0]).toMatch(/-o IdentitiesOnly=yes -i \S+\/id_rsa_old -- home sh -c /)
         expect(ssh[0]).toContain('-o PasswordAuthentication=no')
-        expect(ssh[1]).toMatch(/-i \S+\/id_mldsa44_ed25519 -o PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519 home true$/)
+        expect(ssh[1]).toMatch(/-i \S+\/id_mldsa44_ed25519 -o PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519 -v -E \S+ -- home true$/)
+        expect(ssh[2]).toMatch(/-i \S+\/id_rsa -o PubkeyAcceptedAlgorithms=rsa-sha2-512,rsa-sha2-256 -v -E \S+ -- home true$/)
+        expect(ssh.every(call => call.includes('-o ControlPath=none'))).toBe(true)
+      })
+
+      it.each(['other-rsa', 'alternate-private-key', 'reused-connection', 'partial-auth'])('leaves the host pending when verification sees %s', fault => {
+        const result = runPqStep(`${hosts}
+host home 10.0.0.2 '~/.ssh/id_rsa'
+remote home 'ssh-rsa OLD\\n'
+touch "$HOME/remote/home/${fault}"
+bootstrap_pq_ssh_hosts
+cat "$HOME/${PROMPT}"`)
+        expect(result.stdout).toContain('FAILED: SSH key update on 1 host(s)')
+        expect(result.stdout).toMatch(/home.*ken@10\.0\.0\.2:22/)
+        expect(result.stderr).not.toContain('RSA 4096 key verified')
+      })
+
+      it('registers and verifies the staged replacement using the still-active RSA key', () => {
+        const result = runPqStep(`${hosts}
+BITS=2048
+staged="$(_pq_ssh_staged_rsa_key)"
+mkdir -p "\${staged%/*}"
+cp "$HOME/.ssh/id_rsa.pub" "$staged.pub"
+touch "$staged" "\${staged%/*}/verified"
+echo 'ssh-rsa OLD' > "$HOME/.ssh/id_rsa.pub"
+host home 10.0.0.2 '~/.ssh/id_rsa'
+remote home 'ssh-rsa OLD\\n'
+bootstrap_pq_ssh_hosts
+show home
+cat "$HOME/.ssh/id_rsa.pub"`)
+        expect(result.stdout).toContain('== home\nssh-rsa OLD\nssh-mldsa44-ed25519 PQ\nssh-rsa NEW\nssh-rsa OLD\n')
+        expect(result.stderr).toContain('post-quantum and RSA 4096 keys verified')
+        expect(result.calls[0]).toMatch(/-i \S+\/\.ssh\/id_rsa -- home sh -c/)
+        expect(result.calls[2]).toContain('/adaptive-rsa-4096/id_rsa -o PubkeyAcceptedAlgorithms=')
+      })
+
+      it('reports a host-specific config error before making any remote changes', () => {
+        const result = runPqStep(`${hosts}
+host home 10.0.0.2 '~/.ssh/id_rsa'
+host broken bad.lan '~/.ssh/id_rsa'
+eval "working_$(declare -f ssh)"
+ssh() {
+  if [ "\${!#}" = broken ]; then
+    echo 'extra.conf: line 9: Bad configuration option: bogus' >&2
+    return 255
+  fi
+  working_ssh "$@"
+}
+bootstrap_pq_ssh_hosts`)
+        expect(result.stderr).toContain('extra.conf: line 9: Bad configuration option: bogus')
+        expect(result.stdout).toContain('FAILED: SSH client configuration for key migration')
+        expect(result.stdout).not.toContain('ASKED:')
+        expect(result.calls).toEqual([])
       })
 
       it('only offers the hosts left over on the next run', () => {
@@ -2625,7 +2750,7 @@ echo "-- second run"
 bootstrap_pq_ssh_hosts`)
         const second = result.stdout.split('-- second run')[1]
         expect(second).toContain('ASKED: Log in to these 1 host(s)')
-        expect(second).not.toContain('add ~/.ssh/id_rsa.pub to gh')
+        expect(second).toContain('add ~/.ssh/id_rsa.pub to gh')
       })
 
       it('offers the hosts again after the keys change', () => {
@@ -2646,7 +2771,7 @@ cat "$HOME/${PROMPT}"`)
         for (const alias of ['home', 'legacy', 'plain', 'gone', 'stranger']) {
           expect(result.stdout).toContain(`- \`${alias}\` (ken@`)
         }
-        expect(result.stdout).toMatch(/ssh -o IdentitiesOnly=yes -i \S+\/id_rsa_old <alias>/)
+        expect(result.stdout).toMatch(/ssh -o ControlPath=none -o IdentitiesOnly=yes -i \S+\/id_rsa_old <alias>/)
         expect(result.stdout).toMatch(/add your new SSH keys to 5 host\(s\) with the prompt in \S+update-authorized-keys\.md/)
       })
 
@@ -2658,7 +2783,7 @@ SUPPORTED=0
 bootstrap_pq_ssh_hosts
 show home`)
         expect(result.stdout).toContain('== home\nssh-rsa OLD\nssh-rsa NEW\n')
-        expect(result.stderr).toMatch(/home\S*: RSA 4096 key added/)
+        expect(result.stderr).toMatch(/home\S*: RSA 4096 key verified/)
       })
 
       it.each([
@@ -2677,7 +2802,7 @@ echo 'ssh-rsa OLDEST' > "$HOME/.ssh/id_rsa_old.pub"
 host home 10.0.0.2 '~/.ssh/id_rsa'
 remote home 'ssh-rsa OLD\\n'
 bootstrap_pq_ssh_hosts`)
-        expect(result.calls[0]).toMatch(/-i \S+\/id_rsa_old2 home/)
+        expect(result.calls[0]).toMatch(/-i \S+\/id_rsa_old2 -- home/)
       })
 
       it('runs as part of step 10 on macOS and Linux only', () => {

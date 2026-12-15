@@ -59,6 +59,7 @@ BOOTSTRAP_AI_AGENTS=(claude codex opencode agy pi)
 # Outcome tracking for the end-of-run summary.
 BOOTSTRAP_INSTALLED=()
 BOOTSTRAP_FAILED=()
+BOOTSTRAP_SSH_DIAGNOSTICS=()
 # Manual follow-ups the bootstrap could not do itself.
 BOOTSTRAP_TODO=()
 
@@ -2294,6 +2295,25 @@ function _pq_ssh_describe() {
     fi
 }
 
+# _pq_ssh_check_config <ssh executable>
+#
+# Checks the effective client config without opening an SSH connection.
+function _pq_ssh_check_config() {
+    local diagnostic
+    if diagnostic="$("$1" -G -T -- git@github.com 2>&1 > /dev/null < /dev/null)"; then
+        return 0
+    fi
+    logc "    - {{YELLOW}}WARN:{{RESET}} $1 could not resolve the SSH client configuration"
+    printf '%s\n' "${diagnostic}" >&2
+    BOOTSTRAP_FAILED+=("SSH client configuration")
+    BOOTSTRAP_SSH_DIAGNOSTICS+=("${diagnostic}")
+    BOOTSTRAP_TODO+=("fix the SSH configuration reported by $1 -G -T git@github.com, then rerun adaptive_bootstrap")
+    if is_mac && grep -qi 'bad configuration option: usekeychain' <<< "${diagnostic}"; then
+        BOOTSTRAP_TODO+=("add 'IgnoreUnknown UseKeychain' before the first UseKeychain directive")
+    fi
+    return 1
+}
+
 # bootstrap_pq_ssh_precedence [--yes]
 #
 # Checks that the OpenSSH tools found first on PATH are a build that supports
@@ -2323,6 +2343,7 @@ function bootstrap_pq_ssh_precedence() {
         return 0
     fi
 
+    _pq_ssh_check_config "${dir}/ssh" || return 1
     if _pq_ssh_link_tools "${dir}" && [ -z "$(_pq_ssh_shadowed "${dir}")" ]; then
         logc "    - linked the post-quantum SSH tools into {{BOLD}}$(adaptive_ssh_shim_dir){{RESET}}, which now comes first on PATH"
         BOOTSTRAP_INSTALLED+=("post-quantum SSH tools on PATH")
@@ -2482,13 +2503,7 @@ function _pq_ssh_upgrade() {
     bootstrap_pq_ssh_precedence --yes || return 1
     pq_ssh_supported || return 1
 
-    # UseKeychain is an Apple extension that any other OpenSSH refuses to parse
-    local -r config="${HOME}/.ssh/config"
-    if is_mac && grep -qi '^[[:space:]]*UseKeychain' "${config}" 2> /dev/null \
-        && ! grep -qi '^[[:space:]]*IgnoreUnknown.*UseKeychain' "${config}"; then
-        logc "    - {{YELLOW}}WARN:{{RESET}} the new ssh rejects {{BOLD}}UseKeychain{{RESET}} in ~/.ssh/config until you add {{BOLD}}IgnoreUnknown UseKeychain{{RESET}} at the top"
-        BOOTSTRAP_TODO+=("add 'IgnoreUnknown UseKeychain' to the top of ~/.ssh/config")
-    fi
+    _pq_ssh_check_config ssh
 }
 
 # _pq_ssh_can_upgrade
@@ -2519,52 +2534,68 @@ function _ssh_key_bits() {
     echo "${info:-0}"
 }
 
-# _ssh_rename_key <from> <to>
+# _pq_ssh_staged_rsa_key
 #
-# Renames a private key along with its public key and certificate.
-function _ssh_rename_key() {
-    local -r from="${1:?source missing in call to _ssh_rename_key}"
-    local -r to="${2:?target missing in call to _ssh_rename_key}"
-    local suffix
-    for suffix in "" .pub -cert.pub; do
-        [ -e "${from}${suffix}" ] || continue
-        _bootstrap_exec mv "${from}${suffix}" "${to}${suffix}" || return 1
-    done
+# Path of the replacement RSA key while the current id_rsa is still active.
+function _pq_ssh_staged_rsa_key() {
+    printf '%s\n' "${HOME}/.ssh/adaptive-rsa-4096/id_rsa"
+}
+
+# _pq_ssh_staged_rsa_ready <key>
+#
+# Uses the completion marker written after the pair is verified.
+function _pq_ssh_staged_rsa_ready() {
+    [ -f "${1%/*}/verified" ] && [ -r "$1" ] && [ -r "$1.pub" ]
+}
+
+# _pq_ssh_stage_rsa_key <key>
+#
+# Reserves a private directory for a replacement, verifies the generated pair,
+# and publishes it for use only after verification.
+function _pq_ssh_stage_rsa_key() (
+    local -r key="$1" dir="${1%/*}"
+    local derived public_type public_blob comment private_type private_blob
+    umask 077
+    mkdir "${dir}" || return 1
+    trap '[ -f "${dir}/verified" ] || { rm -f "${key}" "${key}.pub"; rmdir "${dir}"; }' EXIT
+    trap 'exit 1' HUP INT TERM
+    _bootstrap_exec ssh-keygen -t rsa -b 4096 -f "${key}" || return 1
+    [ "$(_ssh_key_bits "${key}.pub")" -eq 4096 ] || return 1
+    derived="$(ssh-keygen -y -f "${key}")" || return 1
+    read -r public_type public_blob comment < "${key}.pub" || return 1
+    read -r private_type private_blob comment <<< "${derived}"
+    [ "${public_type}" = ssh-rsa ] && [ "${private_type}" = "${public_type}" ] \
+        && [ -n "${public_blob}" ] && [ "${private_blob}" = "${public_blob}" ] || return 1
+    _bootstrap_exec chmod 400 "${key}" && : > "${dir}/verified"
+)
+
+# _pq_ssh_rsa_cutover_todo <key>
+#
+# Leaves the cutover to the user after they have verified the replacement.
+function _pq_ssh_rsa_cutover_todo() {
+    BOOTSTRAP_TODO+=("register $1.pub where needed and verify access with the new key before selecting it with IdentityFile $1")
 }
 
 # _pq_ssh_create_rsa_key
 #
-# Creates the RSA 4096 key for hosts that do not accept post-quantum keys. A
-# smaller existing key is renamed to `id_rsa_old`, and restored if the new key
-# is not created.
+# Creates an RSA 4096 key. Preserves an existing identity while its replacement
+# is staged and registered.
 function _pq_ssh_create_rsa_key() {
     local -r key="${HOME}/.ssh/id_rsa" label="RSA 4096 SSH key"
-    local old="" n=1
-    if [ -e "${key}" ]; then
-        # Never overwrite a key retired earlier
-        old="${key}_old"
-        while [ -e "${old}" ] || [ -e "${old}.pub" ]; do
-            n=$((n + 1))
-            old="${key}_old${n}"
-        done
-        logc "    - renaming the existing {{BOLD}}id_rsa{{RESET}} to {{BOLD}}${old##*/}{{RESET}}"
-        if ! _ssh_rename_key "${key}" "${old}"; then
+    if [ -e "${key}" ] || [ -L "${key}" ] || [ -e "${key}.pub" ] || [ -L "${key}.pub" ]; then
+        local -r staged="$(_pq_ssh_staged_rsa_key)"
+        logc "    - staging the RSA 4096 key at ${staged}"
+        if ! _pq_ssh_stage_rsa_key "${staged}"; then
             BOOTSTRAP_FAILED+=("${label}")
+            BOOTSTRAP_TODO+=("inspect ${staged%/*} if staging left files there, then retry")
             return 1
         fi
-    fi
-
-    if ! _pq_ssh_create_key "${label}" "${key}" -t rsa -b 4096; then
-        if [ -n "${old}" ] && [ ! -e "${key}" ]; then
-            logc "    - restoring the previous {{BOLD}}id_rsa{{RESET}}"
-            _ssh_rename_key "${old}" "${key}"
-        fi
+        BOOTSTRAP_INSTALLED+=("${label} (staged)")
+        _pq_ssh_rsa_cutover_todo "${staged}"
+    elif _pq_ssh_create_key "${label}" "${key}" -t rsa -b 4096; then
+        BOOTSTRAP_TODO+=("add ${key}.pub to hosts without post-quantum support, like GitHub")
+    else
         return 1
-    fi
-
-    BOOTSTRAP_TODO+=("add ${key}.pub to hosts without post-quantum support, like GitHub")
-    if [ -n "${old}" ]; then
-        BOOTSTRAP_TODO+=("use 'ssh -i ${old}' to reach hosts that only know the old RSA key")
     fi
 }
 
@@ -3213,15 +3244,15 @@ function _pq_ssh_is_forge() {
     esac
 }
 
-# _pq_ssh_new_public_keys
+# _pq_ssh_new_public_keys <rsa key>
 #
 # Prints the public keys to install on hosts: the post-quantum key when this
 # OpenSSH supports it, then the RSA 4096 key.
 function _pq_ssh_new_public_keys() {
     if [ -r "${HOME}/.ssh/id_mldsa44_ed25519.pub" ] && pq_ssh_supported; then
-        cat "${HOME}/.ssh/id_mldsa44_ed25519.pub"
+        cat "${HOME}/.ssh/id_mldsa44_ed25519.pub" || return 1
     fi
-    cat "${HOME}/.ssh/id_rsa.pub"
+    cat "$1.pub"
 }
 
 # _pq_ssh_hosts_state
@@ -3231,14 +3262,16 @@ function _pq_ssh_hosts_state() {
     printf '%s\n' "$(adaptive_editor_install_dir)/ssh/hosts"
 }
 
-# _pq_ssh_keys_id
+# _pq_ssh_keys_id <rsa key>
 #
 # Prints a checksum of the new public keys, so hosts are offered again after
 # another key change.
 function _pq_ssh_keys_id() {
-    local sum
-    sum="$(_pq_ssh_new_public_keys | cksum)" || return 1
-    printf '%s\n' "${sum%% *}"
+    local keys sum
+    keys="$(_pq_ssh_new_public_keys "$1")" || return 1
+    sum="$(printf '%s\n' "${keys}" | cksum)" || return 1
+    # Older records did not verify the identity used for authentication.
+    printf 'verified-%s\n' "${sum%% *}"
 }
 
 # _pq_ssh_host_handled <alias> <keys id>
@@ -3270,43 +3303,64 @@ sh -c 'umask 077; f="$HOME/.ssh/authorized_keys"; mkdir -p "$HOME/.ssh" && touch
 REMOTE
 }
 
-# _pq_ssh_login <alias> <key> <algorithms> [command...]
+# _pq_ssh_login <alias> <key> <algorithms> <debug log> [command...]
 #
-# Logs in to a host offering only `key`. With `algorithms`, the client may only
-# use keys of those types, so a key named in the host's config cannot stand in
-# for the one being tested. ssh's own failures exit with 255.
+# Logs in without reusing an existing connection. A debug log can be used to
+# verify which identity authenticated, since configured identity files still apply.
 function _pq_ssh_login() {
-    local -r alias="${1}" key="${2}" algorithms="${3}"
-    shift 3
-    local -a options=(-o ConnectTimeout=10 -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no
+    local -r alias="${1}" key="${2}" algorithms="${3}" debug_log="${4}"
+    shift 4
+    local -a options=(-T -o ControlPath=none -o ClearAllForwardings=yes -o ForwardAgent=no
+        -o PermitLocalCommand=no -o ConnectTimeout=10 -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no
         -o PreferredAuthentications=publickey -o IdentitiesOnly=yes -i "${key}")
     if [ -n "${algorithms}" ]; then
         options+=(-o "PubkeyAcceptedAlgorithms=${algorithms}")
     fi
-    _bootstrap_exec ssh "${options[@]}" "${alias}" "$@"
+    if [ -n "${debug_log}" ]; then
+        options+=(-v -E "${debug_log}")
+    fi
+    LC_ALL=C _bootstrap_exec ssh "${options[@]}" -- "${alias}" "$@"
 }
 
 # _pq_ssh_works <alias> <key> <algorithms>
 #
-# Returns true when the host accepts `key` on its own. The remote command's
-# exit code does not matter, as a Windows host has no `true`.
-function _pq_ssh_works() {
-    local rc=0
-    _pq_ssh_login "${1}" "${2}" "${3}" true < /dev/null > /dev/null 2>&1 || rc=$?
-    [ "${rc}" -ne 255 ]
-}
+# Returns true when a fresh connection completes public-key authentication
+# with the expected fingerprint, even if the remote command is unavailable.
+function _pq_ssh_works() (
+    local info fingerprint debug_log
+    info="$(ssh-keygen -E sha256 -lf "$2.pub" < /dev/null)" || return 1
+    read -r _ fingerprint _ <<< "${info}"
+    [[ "${fingerprint}" == SHA256:* ]] || return 1
+    debug_log="$(mktemp)" || return 1
+    trap 'rm -f "${debug_log}"' EXIT
+    _pq_ssh_login "$1" "$2" "$3" "${debug_log}" true < /dev/null > /dev/null 2>&1 || true
+    awk -v fingerprint="${fingerprint}" '
+        { sub(/\r$/, "") }
+        /^debug1: (Offering public key|Trying private key):/ ||
+        / with partial success\.$/ { accepted = "" }
+        /^debug1: Server accepts key:/ {
+            accepted = ""
+            for (i = 1; i <= NF; i++)
+                if ($i ~ /^SHA256:[A-Za-z0-9+\/]+$/) accepted = $i
+        }
+        /^Authenticated to .* using "publickey"\.$/ ||
+        /^debug1: Authentication succeeded \(publickey\)\.$/ {
+            authenticated = (accepted == fingerprint)
+        }
+        END { exit !authenticated }
+    ' "${debug_log}"
+)
 
-# _pq_ssh_update_host <alias> <retired key>
+# _pq_ssh_update_host <alias> <current key> <new RSA key>
 #
 # Adds the new public keys to a host's authorized_keys by logging in with the
-# retired RSA key, then checks each new key on its own. Prints `pq` (the
-# post-quantum key works), `rsa` (only the RSA 4096 key works), `refused` (the
-# host does not accept the retired key) or `failed`.
+# current or retired RSA key, then verifies both new identities independently.
 function _pq_ssh_update_host() {
-    local -r alias="${1}" retired="${2}"
-    local output errors rc=0
+    local -r alias="${1}" current="${2}" rsa="${3}"
+    local keys output errors rc=0 pq_verified=0
+    keys="$(_pq_ssh_new_public_keys "${rsa}")" || { echo "failed"; return 0; }
     errors="$(mktemp)" || errors=/dev/null
-    output="$(_pq_ssh_new_public_keys | _pq_ssh_login "${alias}" "${retired}" "" "$(_pq_ssh_append_command)" 2> "${errors}")" || rc=$?
+    output="$(_pq_ssh_login "${alias}" "${current}" "" "" "$(_pq_ssh_append_command)" 2> "${errors}" <<< "${keys}")" || rc=$?
     if [ "${rc}" -eq 255 ] && grep -q 'Permission denied' "${errors}" 2> /dev/null; then
         [ "${errors}" = /dev/null ] || rm -f "${errors}"
         echo "refused"
@@ -3320,9 +3374,16 @@ function _pq_ssh_update_host() {
 
     if [ -r "${HOME}/.ssh/id_mldsa44_ed25519" ] && pq_ssh_supported \
         && _pq_ssh_works "${alias}" "${HOME}/.ssh/id_mldsa44_ed25519" "ssh-mldsa44-ed25519"; then
-        echo "pq"
-    elif _pq_ssh_works "${alias}" "${HOME}/.ssh/id_rsa" "rsa-sha2-512,rsa-sha2-256"; then
-        echo "rsa"
+        pq_verified=1
+    fi
+    if _pq_ssh_works "${alias}" "${rsa}" "rsa-sha2-512,rsa-sha2-256"; then
+        if [ "${pq_verified}" -eq 1 ]; then
+            echo "pq"
+        else
+            echo "rsa"
+        fi
+    elif [ "${pq_verified}" -eq 1 ]; then
+        echo "pq-only"
     else
         echo "failed"
     fi
@@ -3335,30 +3396,30 @@ function _pq_ssh_prompt_file() {
     printf '%s\n' "$(adaptive_editor_install_dir)/ssh/update-authorized-keys.md"
 }
 
-# _pq_ssh_write_prompt <retired key> <host line>...
+# _pq_ssh_write_prompt <current key> <new RSA key> <host line>...
 #
 # Writes a prompt an AI agent can follow to update hosts that were not updated
 # automatically. Each host line is `alias<TAB>user@hostname:port`.
 function _pq_ssh_write_prompt() {
-    local -r retired="${1}" file="$(_pq_ssh_prompt_file)"
-    shift
+    local -r current="${1}" rsa="${2}" file="$(_pq_ssh_prompt_file)"
+    shift 2
     local line alias target
     mkdir -p "${file%/*}" || return 1
     {
         printf '%s\n\n' "# Add my new SSH keys to these hosts"
-        printf '%s\n' "My RSA key was replaced. The old key is now \`${retired}\`; \`~/.ssh/id_rsa\` is a new RSA 4096 key, and \`~/.ssh/id_mldsa44_ed25519\` is a post-quantum (ML-DSA-44 + Ed25519) key."
-        printf '%s\n\n' "These hosts in my ~/.ssh/config used the old key and do not have the new ones yet:"
+        printf '%s\n' "My previous RSA identity is \`${current}\`. My new RSA 4096 key is \`${rsa}\`, and my post-quantum key, if present, is \`~/.ssh/id_mldsa44_ed25519\`."
+        printf '%s\n\n' "Check these hosts in my ~/.ssh/config for the new keys:"
         for line in "$@"; do
             alias="${line%%$'\t'*}"
             target="${line#*$'\t'}"
             printf -- '- `%s` (%s)\n' "${alias}" "${target}"
         done
         printf '\n%s\n\n' "For each host:"
-        printf '%s\n' "1. Log in with only the old key: \`ssh -o IdentitiesOnly=yes -i ${retired} <alias>\`. If the host is unreachable or refuses the key, report that and move on."
+        printf '%s\n' "1. Open a fresh connection with \`ssh -o ControlPath=none -o IdentitiesOnly=yes -i ${current} <alias>\`. If the host is unreachable or login fails, report that and move on."
         printf '%s\n' "2. Find the file sshd reads keys from (\`AuthorizedKeysFile\` in \`sshd -T\`; Windows uses \`administrators_authorized_keys\` for administrators) and back it up."
-        printf '%s\n' "3. Add the contents of \`~/.ssh/id_mldsa44_ed25519.pub\` and \`~/.ssh/id_rsa.pub\` from this machine, skipping keys already present, and keep the file's owner and permissions strict."
-        printf '%s\n' "4. From this machine, check each new key on its own: \`ssh -o IdentitiesOnly=yes -o PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519 -i ~/.ssh/id_mldsa44_ed25519 <alias> true\`, then the same with \`rsa-sha2-512,rsa-sha2-256\` and \`~/.ssh/id_rsa\`. A host whose OpenSSH predates the post-quantum key only accepts the RSA key."
-        printf '%s\n' "5. Where the post-quantum key works and ~/.ssh/config names \`IdentityFile ~/.ssh/id_rsa\` for the host, ask me before adding \`IdentityFile ~/.ssh/id_mldsa44_ed25519\` above it."
+        printf '%s\n' "3. Add my new RSA public key at \`${rsa}.pub\` and my post-quantum public key at \`~/.ssh/id_mldsa44_ed25519.pub\` if present. Skip existing keys and preserve file ownership and permissions."
+        printf '%s\n' "4. Verify each key on a fresh connection with \`ssh -v -o ControlPath=none -o IdentitiesOnly=yes -i <new key> <alias> true\`. Compare the accepted fingerprint with \`ssh-keygen -lf <new key>.pub\` and check that public-key authentication completed."
+        printf '%s\n' "5. Ask me before changing any IdentityFile settings after verification."
         printf '%s\n\n' "6. Leave the old key in place, and tell me which hosts are ready for it to be removed."
         printf '%s\n' "Finish with a table of the hosts showing which new keys work."
     } > "${file}"
@@ -3366,29 +3427,45 @@ function _pq_ssh_write_prompt() {
 
 # bootstrap_pq_ssh_hosts
 #
-# After an RSA key was retired for a 4096-bit one, finds the hosts in
-# ~/.ssh/config that used it, explains that their authorized_keys need the new
-# keys, and offers to log in with the retired key to add them. Hosts that are
-# not updated get a prompt for an AI agent instead.
+# Finds the hosts using id_rsa and offers to register the staged replacement.
+# Also handles hosts on machines that already retired an RSA key to id_rsa_old.
 function bootstrap_pq_ssh_hosts() {
-    local retired keys_id alias settings use hostname target
-    retired="$(_pq_ssh_retired_rsa_key)" || return 0
-    [ -r "${HOME}/.ssh/id_rsa.pub" ] || return 0
-    [ "$(_ssh_key_bits "${HOME}/.ssh/id_rsa")" -ge 4096 ] || return 0
+    local -r default_rsa="${HOME}/.ssh/id_rsa" staged="$(_pq_ssh_staged_rsa_key)"
+    local current rsa keys_id alias settings diagnostic use hostname target
+    if [ "$(_ssh_key_bits "${default_rsa}")" -ge 4096 ]; then
+        current="$(_pq_ssh_retired_rsa_key)" || return 0
+        rsa="${default_rsa}"
+    elif _pq_ssh_staged_rsa_ready "${staged}"; then
+        current="${default_rsa}"
+        rsa="${staged}"
+        [ -r "${current}" ] || return 0
+    else
+        return 0
+    fi
     has_command "ssh" || return 0
-    keys_id="$(_pq_ssh_keys_id)" || return 0
+    keys_id="$(_pq_ssh_keys_id "${rsa}")" || return 0
+    diagnostic="$(mktemp)" || return 1
 
     local -a hosts=() labels=() forges=() targets=()
+    local invalid=0
     while IFS= read -r alias; do
         [ -n "${alias}" ] || continue
         _pq_ssh_host_handled "${alias}" "${keys_id}" && continue
-        settings="$(ssh -G "${alias}" 2> /dev/null < /dev/null)" || continue
+        if ! settings="$(ssh -G -T -- "${alias}" 2> "${diagnostic}" < /dev/null)"; then
+            printf '    - Could not resolve SSH configuration for %s\n' "${alias}" >&2
+            cat "${diagnostic}" >&2
+            BOOTSTRAP_SSH_DIAGNOSTICS+=("$(cat "${diagnostic}")")
+            invalid=1
+            continue
+        fi
         # Hosts that name the retired key itself need no change
-        use="$(_pq_ssh_identity_use "${settings}" "${HOME}/.ssh/id_rsa")" || continue
+        use="$(_pq_ssh_identity_use "${settings}" "${default_rsa}")" || continue
+        if [ "${rsa}" = "${staged}" ] && _pq_ssh_identity_use "${settings}" "${staged}" > /dev/null; then
+            continue
+        fi
         hostname="$(_pq_ssh_setting "${settings}" hostname)" || hostname="${alias}"
         if _pq_ssh_is_forge "${hostname}"; then
             forges+=("${alias}")
-            _pq_ssh_record_host "${alias}" "${keys_id}"
             continue
         fi
         target="$(_pq_ssh_setting "${settings}" user)@${hostname}:$(_pq_ssh_setting "${settings}" port)"
@@ -3400,19 +3477,25 @@ function bootstrap_pq_ssh_hosts() {
             labels+=("{{BOLD}}${alias}{{RESET}} {{DIM}}(${target}){{RESET}}")
         fi
     done < <(_pq_ssh_config_hosts)
+    rm -f "${diagnostic}"
+    if [ "${invalid}" -eq 1 ]; then
+        BOOTSTRAP_FAILED+=("SSH client configuration for key migration")
+        BOOTSTRAP_TODO+=("fix the SSH configuration shown above before migrating keys")
+        return 1
+    fi
 
     if [ "${#forges[@]}" -gt 0 ]; then
-        logc "    - add {{BOLD}}~/.ssh/id_rsa.pub{{RESET}} in the web settings of $(_bootstrap_join "${forges[@]}")"
-        BOOTSTRAP_TODO+=("add ~/.ssh/id_rsa.pub to $(_bootstrap_join "${forges[@]}")")
+        logc "    - add {{BOLD}}${rsa}.pub{{RESET}} in the web settings of $(_bootstrap_join "${forges[@]}")"
+        BOOTSTRAP_TODO+=("add ${rsa/#"${HOME}"/\~}.pub to $(_bootstrap_join "${forges[@]}")")
     fi
     [ "${#hosts[@]}" -gt 0 ] || return 0
 
-    logc "    - your old RSA key is now {{BOLD}}${retired##*/}{{RESET}}. These hosts in ~/.ssh/config used it, so their {{BOLD}}~/.ssh/authorized_keys{{RESET}} need your new keys:"
+    logc "    - these hosts in ~/.ssh/config use your previous RSA identity ({{BOLD}}${current}{{RESET}}) and may need your new keys:"
     _bootstrap_list "${labels[@]}"
     logc "    - {{DIM}}ssh may ask for key passphrases; keys loaded in ssh-agent are not asked for again{{RESET}}"
 
-    if ! confirm "Log in to these ${#hosts[@]} host(s) with ${retired##*/} and add your new keys?"; then
-        _pq_ssh_write_prompt "${retired}" "${targets[@]}" || return 0
+    if ! confirm "Log in to these ${#hosts[@]} host(s) with ${current##*/} and add your new keys?"; then
+        _pq_ssh_write_prompt "${current}" "${rsa}" "${targets[@]}" || return 0
         logc "    - to update them later, give an AI agent the prompt in {{BOLD}}$(_pq_ssh_prompt_file){{RESET}}"
         BOOTSTRAP_TODO+=("add your new SSH keys to ${#hosts[@]} host(s) with the prompt in $(_pq_ssh_prompt_file)")
         return 0
@@ -3422,19 +3505,23 @@ function bootstrap_pq_ssh_hosts() {
     local -a pq_named=() manual=()
     while [ "${i}" -lt "${#hosts[@]}" ]; do
         alias="${hosts[${i}]}"
-        result="$(_pq_ssh_update_host "${alias}" "${retired}")"
+        result="$(_pq_ssh_update_host "${alias}" "${current}" "${rsa}")"
         case "${result}" in
             pq)
-                logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: post-quantum and RSA 4096 keys added"
+                logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: post-quantum and RSA 4096 keys verified"
                 _pq_ssh_record_host "${alias}" "${keys_id}"
                 [[ "${labels[${i}]}" == *"default keys"* ]] || pq_named+=("${alias}")
                 ;;
             rsa)
-                logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: RSA 4096 key added {{DIM}}(its OpenSSH does not accept the post-quantum key yet){{RESET}}"
+                logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: RSA 4096 key verified"
                 _pq_ssh_record_host "${alias}" "${keys_id}"
                 ;;
+            pq-only)
+                logc "    - {{YELLOW}}WARN:{{RESET}} {{BOLD}}${alias}{{RESET}}: post-quantum key verified, RSA 4096 key could not be verified"
+                manual+=("${targets[${i}]}")
+                ;;
             refused)
-                logc "    - {{BOLD}}${alias}{{RESET}}: {{DIM}}does not accept ${retired##*/}, so it was not using it{{RESET}}"
+                logc "    - {{BOLD}}${alias}{{RESET}}: {{DIM}}does not accept ${current##*/}{{RESET}}"
                 _pq_ssh_record_host "${alias}" "${keys_id}"
                 ;;
             *)
@@ -3449,7 +3536,7 @@ function bootstrap_pq_ssh_hosts() {
         BOOTSTRAP_TODO+=("add 'IdentityFile ~/.ssh/id_mldsa44_ed25519' above id_rsa in ~/.ssh/config for $(_bootstrap_join "${pq_named[@]}")")
     fi
     if [ "${#manual[@]}" -gt 0 ]; then
-        _pq_ssh_write_prompt "${retired}" "${manual[@]}" || true
+        _pq_ssh_write_prompt "${current}" "${rsa}" "${manual[@]}" || true
         logc "    - give an AI agent the prompt in {{BOLD}}$(_pq_ssh_prompt_file){{RESET}} to finish the rest"
         BOOTSTRAP_FAILED+=("SSH key update on ${#manual[@]} host(s)")
         BOOTSTRAP_TODO+=("finish the SSH key update with the prompt in $(_pq_ssh_prompt_file)")
@@ -3461,11 +3548,10 @@ function bootstrap_pq_ssh_hosts() {
 # Step 10: checks for post-quantum (ML-DSA-44 + Ed25519) SSH support, a key for
 # this user, an RSA 4096 key for hosts that are not ready for it (like GitHub),
 # and a host key for the SSH server, then offers whatever is missing.
-# Linux gets all three. macOS gets outgoing logins only, and other systems are
-# not implemented yet. After an RSA key is retired, it then offers to add the
-# new keys to the hosts that used it.
+# Linux gets all three and macOS gets outgoing logins. When an RSA replacement
+# is staged or already installed, offer to register it on the relevant hosts.
 function bootstrap_step_pq_ssh() {
-    _bootstrap_step_pq_ssh_keys
+    _bootstrap_step_pq_ssh_keys || return 1
     if is_linux || is_mac; then
         bootstrap_pq_ssh_hosts
     fi
@@ -3476,8 +3562,11 @@ function bootstrap_step_pq_ssh() {
 # The local part of step 10: OpenSSH, keys and the SSH server.
 function _bootstrap_step_pq_ssh_keys() {
     logc "\n{{BOLD}}10. Post-quantum SSH{{RESET}}"
+    if has_command "ssh"; then
+        _pq_ssh_check_config ssh || return 1
+    fi
     if is_windows; then
-        bootstrap_pq_ssh_precedence
+        bootstrap_pq_ssh_precedence || return 1
         bootstrap_pq_ssh_side_channels
         logc "    - key setup is not yet implemented on {{BOLD}}Windows{{RESET}}"
         return 0
@@ -3491,12 +3580,13 @@ function _bootstrap_step_pq_ssh_keys() {
     fi
 
     local -r user_key="${HOME}/.ssh/id_mldsa44_ed25519" rsa_key="${HOME}/.ssh/id_rsa"
+    local -r staged="$(_pq_ssh_staged_rsa_key)"
     local -a missing=()
     local sshd="" needs_upgrade=0 needs_server=0 needs_user_key=0 needs_rsa_key=0
     sshd="$(_pq_ssh_sshd)" || sshd=""
 
     # An installed post-quantum OpenSSH behind an older copy needs no upgrade
-    bootstrap_pq_ssh_precedence
+    bootstrap_pq_ssh_precedence || return 1
 
     if ! pq_ssh_supported; then
         needs_upgrade=1
@@ -3506,12 +3596,14 @@ function _bootstrap_step_pq_ssh_keys() {
         needs_user_key=1
         missing+=("a post-quantum key for logging in to other hosts")
     fi
-    if [ ! -e "${rsa_key}" ]; then
+    if _pq_ssh_staged_rsa_ready "${staged}" && [ "$(_ssh_key_bits "${rsa_key}")" -lt 4096 ]; then
+        _pq_ssh_rsa_cutover_todo "${staged}"
+    elif [ ! -e "${rsa_key}" ]; then
         needs_rsa_key=1
         missing+=("an RSA 4096 key for hosts that do not accept post-quantum keys")
     elif [ "$(_ssh_key_bits "${rsa_key}")" -lt 4096 ]; then
         needs_rsa_key=1
-        missing+=("an RSA 4096 key to replace your id_rsa, which will be renamed to id_rsa_old")
+        missing+=("an RSA 4096 key to stage alongside your current id_rsa")
     fi
     if [ -n "${sshd}" ] && [ ! -e "$(_pq_ssh_host_key)" ]; then
         missing+=("a host key for this SSH server")
@@ -3523,7 +3615,11 @@ function _bootstrap_step_pq_ssh_keys() {
     fi
 
     if [ "${#missing[@]}" -eq 0 ]; then
-        logc "    - post-quantum SSH keys are already enabled"
+        if _pq_ssh_staged_rsa_ready "${staged}"; then
+            logc "    - staged RSA 4096 key is available at ${staged}"
+        else
+            logc "    - post-quantum SSH keys are already enabled"
+        fi
         bootstrap_pq_ssh_side_channels
         _ssh_protect_private_keys
         return 0
@@ -3548,7 +3644,7 @@ function _bootstrap_step_pq_ssh_keys() {
             logc "    - {{YELLOW}}WARN:{{RESET}} could not get an OpenSSH version that supports post-quantum keys"
             BOOTSTRAP_FAILED+=("post-quantum SSH")
             _ssh_protect_private_keys
-            return 0
+            return 1
         fi
         BOOTSTRAP_INSTALLED+=("OpenSSH upgrade")
     fi
@@ -3608,6 +3704,9 @@ function adaptive_bootstrap_run() {
     fi
     if [ "${#BOOTSTRAP_FAILED[@]}" -gt 0 ]; then
         logc "{{RED}}Failed:{{RESET}} $(_bootstrap_join "${BOOTSTRAP_FAILED[@]}")"
+        if [ "${#BOOTSTRAP_SSH_DIAGNOSTICS[@]}" -gt 0 ]; then
+            printf '%s\n' "${BOOTSTRAP_SSH_DIAGNOSTICS[@]}" | sed 's/^/    /' >&2
+        fi
     fi
     if [ "${#BOOTSTRAP_TODO[@]}" -gt 0 ]; then
         logc "{{YELLOW}}To do:{{RESET}} $(_bootstrap_join "${BOOTSTRAP_TODO[@]}")"
