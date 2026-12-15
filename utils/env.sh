@@ -61,14 +61,25 @@ function adaptive_editor_install_dir() {
     printf '%s\n' "${HOME}/.local/share/adaptive"
 }
 
+# adaptive_ssh_shim_dir
+#
+# Prints the directory of links to the post-quantum OpenSSH tools. Its
+# `source` file names the directory the links point into.
+function adaptive_ssh_shim_dir() {
+    printf '%s\n' "$(adaptive_editor_install_dir)/ssh/bin"
+}
+
 # use_adaptive_editor_paths
 #
-# Gives Adaptive's managed editor tools precedence over older binaries.
-# Works in both the bootstrap child and the caller's shell.
+# Gives Adaptive's managed editor tools and the post-quantum OpenSSH links
+# precedence over older binaries. Works in both the bootstrap child and the
+# caller's shell.
 function use_adaptive_editor_paths() {
     local -r root="$(adaptive_editor_install_dir)"
     local -r marker="${root}/neovim/active" release_pattern='^release\.[[:alnum:]]+/nvim[[:alnum:]_-]*/bin$'
     local hug_bin="${root}/tree-hugger/bin" tree_sitter_bin="${root}/tree-sitter/bin" nvim_bin="" relative_bin
+    local ssh_bin ssh_source=""
+    ssh_bin="$(adaptive_ssh_shim_dir)"
     if [ -r "${marker}" ] && IFS= read -r relative_bin < "${marker}" &&
         [[ "${relative_bin}" =~ ${release_pattern} ]]; then
         nvim_bin="${root}/neovim/${relative_bin}"
@@ -76,9 +87,16 @@ function use_adaptive_editor_paths() {
     [ -x "${hug_bin}/hug" ] || [ -x "${hug_bin}/hug.exe" ] || hug_bin=""
     [ -x "${tree_sitter_bin}/tree-sitter" ] || [ -x "${tree_sitter_bin}/tree-sitter.exe" ] || tree_sitter_bin=""
     [ -x "${nvim_bin}/nvim" ] || [ -x "${nvim_bin}/nvim.exe" ] || nvim_bin=""
+    # The links are only used while the OpenSSH they point to is still installed
+    if [ -r "${ssh_bin}/../source" ]; then
+        IFS= read -r ssh_source < "${ssh_bin}/../source" || true
+    fi
+    if [ -z "${ssh_source}" ] || [ ! -x "${ssh_source}/ssh" ] || [ ! -x "${ssh_bin}/ssh" ]; then
+        ssh_bin=""
+    fi
 
     local bin_dir entry remaining
-    for bin_dir in "${hug_bin}" "${tree_sitter_bin}" "${nvim_bin}"; do
+    for bin_dir in "${hug_bin}" "${tree_sitter_bin}" "${nvim_bin}" "${ssh_bin}"; do
         [ -n "${bin_dir}" ] || continue
         entry=":${bin_dir}:"
         remaining=":${PATH:-}:"

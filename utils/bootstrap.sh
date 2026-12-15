@@ -2114,6 +2114,283 @@ function pq_ssh_supported() {
     ssh -Q key 2> /dev/null | grep -Fxq 'ssh-mldsa44-ed25519'
 }
 
+# _PQ_SSH_TOOLS
+#
+# The OpenSSH client tools that must all come from the same post-quantum build.
+_PQ_SSH_TOOLS=(ssh ssh-keygen ssh-add ssh-agent scp sftp ssh-keyscan)
+
+# _pq_ssh_dir_supported <dir>
+#
+# Returns true when the `ssh` in a directory supports post-quantum keys.
+function _pq_ssh_dir_supported() {
+    local -r dir="${1:?directory missing in call to _pq_ssh_dir_supported}"
+    [ -x "${dir}/ssh" ] || return 1
+    "${dir}/ssh" -Q key 2> /dev/null < /dev/null | grep -Fxq 'ssh-mldsa44-ed25519'
+}
+
+# _pq_ssh_version <dir>
+#
+# Prints the OpenSSH version of the `ssh` in a directory, or nothing.
+function _pq_ssh_version() {
+    local version
+    [ -x "${1}/ssh" ] || return 0
+    version="$("${1}/ssh" -V 2>&1 < /dev/null)" || return 0
+    version="${version%%,*}"
+    printf '%s\n' "${version%% *}"
+}
+
+# _pq_ssh_extra_dirs
+#
+# Prints the places an OpenSSH upgrade usually lands, which may be missing from
+# PATH or listed after the system's own copy.
+function _pq_ssh_extra_dirs() {
+    if is_mac; then
+        # Homebrew's opt link survives upgrades even when the formula is unlinked
+        printf '%s\n' /opt/homebrew/bin /opt/homebrew/opt/openssh/bin /usr/local/bin /usr/local/opt/openssh/bin /opt/local/bin
+    elif is_windows; then
+        local -r program_files="${ProgramW6432:-${PROGRAMW6432:-${ProgramFiles:-${PROGRAMFILES:-}}}}"
+        if [ -n "${program_files}" ] && has_command "cygpath"; then
+            cygpath -u "${program_files}/OpenSSH"
+        fi
+        printf '%s\n' "${HOME}/scoop/apps/openssh/current" /usr/bin
+    else
+        printf '%s\n' /home/linuxbrew/.linuxbrew/bin /home/linuxbrew/.linuxbrew/opt/openssh/bin \
+            "${HOME}/.linuxbrew/bin" /usr/local/bin /usr/bin
+    fi
+}
+
+# _pq_ssh_tool_count <dir>
+#
+# Prints how many of the OpenSSH client tools a directory holds.
+function _pq_ssh_tool_count() {
+    local tool count=0
+    for tool in "${_PQ_SSH_TOOLS[@]}"; do
+        [ -x "${1}/${tool}" ] && count=$((count + 1))
+    done
+    echo "${count}"
+}
+
+# _pq_ssh_install_dir <dir>
+#
+# Prints the directory holding the full OpenSSH install that `dir/ssh` belongs
+# to. A hand-made link such as ~/.local/bin/ssh often covers only some tools,
+# so the symlink chain is followed to the first directory with the most of
+# them. Directory links like Homebrew's `opt` are kept, as they survive upgrades.
+function _pq_ssh_install_dir() {
+    local -r dir="${1:?directory missing in call to _pq_ssh_install_dir}"
+    local item="${dir}/ssh" target best="${dir}" best_count count hops=0
+    best_count="$(_pq_ssh_tool_count "${dir}")"
+    while [ -L "${item}" ] && [ "${hops}" -lt 16 ]; do
+        target="$(readlink "${item}" 2> /dev/null)" || break
+        case "${target}" in
+            /*) ;;
+            *) target="${item%/*}/${target}" ;;
+        esac
+        item="$(cd "${target%/*}" 2> /dev/null && pwd)/${target##*/}" || break
+        hops=$((hops + 1))
+        count="$(_pq_ssh_tool_count "${item%/*}")"
+        if [ "${count}" -gt "${best_count}" ]; then
+            best="${item%/*}"
+            best_count="${count}"
+        fi
+    done
+    printf '%s\n' "${best}"
+}
+
+# _pq_ssh_capable_dir
+#
+# Prints the first directory, in PATH order and then the usual install
+# locations, whose OpenSSH supports post-quantum keys. Adaptive's own links are
+# skipped so they are always rebuilt from a real install.
+function _pq_ssh_capable_dir() {
+    local -r shim_dir="$(adaptive_ssh_shim_dir)"
+    local dir
+    local -a dirs=()
+    local IFS=':'
+    for dir in ${PATH}; do
+        dirs+=("${dir}")
+    done
+    IFS=$'\n'
+    for dir in $(_pq_ssh_extra_dirs); do
+        dirs+=("${dir}")
+    done
+    unset IFS
+
+    for dir in "${dirs[@]}"; do
+        if [ -z "${dir}" ] || [ "${dir}" = "${shim_dir}" ]; then
+            continue
+        fi
+        if _pq_ssh_dir_supported "${dir}"; then
+            _pq_ssh_install_dir "${dir}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# _pq_ssh_shadowed <dir>
+#
+# Prints `tool<TAB>path` for every OpenSSH tool in `dir` that is not the copy
+# found first on PATH. The path is empty when the tool is not on PATH at all.
+# Adaptive's links to `dir` count as `dir`'s own tools.
+function _pq_ssh_shadowed() {
+    local -r dir="${1:?directory missing in call to _pq_ssh_shadowed}"
+    local -r shim_dir="$(adaptive_ssh_shim_dir)"
+    local tool active linked=""
+    if [ -r "${shim_dir}/../source" ]; then
+        IFS= read -r linked < "${shim_dir}/../source" || linked=""
+    fi
+    hash -r
+    for tool in "${_PQ_SSH_TOOLS[@]}"; do
+        [ -x "${dir}/${tool}" ] || continue
+        active="$(type -P "${tool}")" || active=""
+        if [ -n "${active}" ]; then
+            [ "${active}" -ef "${dir}/${tool}" ] && continue
+            [ "${active%/*}" = "${shim_dir}" ] && [ "${linked}" = "${dir}" ] && continue
+        fi
+        printf '%s\t%s\n' "${tool}" "${active}"
+    done
+}
+
+# _pq_ssh_link_tools <dir>
+#
+# Links Adaptive's SSH directory to the OpenSSH tools in `dir` and puts it first
+# on PATH. Windows gets wrapper scripts, because Git Bash copies a symlinked
+# program instead of linking it.
+function _pq_ssh_link_tools() {
+    local -r dir="${1:?directory missing in call to _pq_ssh_link_tools}"
+    local -r shim_dir="$(adaptive_ssh_shim_dir)"
+    local tool
+    mkdir -p "${shim_dir}" || return 1
+    for tool in "${_PQ_SSH_TOOLS[@]}"; do
+        rm -f "${shim_dir}/${tool}"
+        [ -x "${dir}/${tool}" ] || continue
+        if is_windows; then
+            printf '#!/usr/bin/env bash\nexec %q "$@"\n' "${dir}/${tool}" > "${shim_dir}/${tool}" \
+                && chmod 755 "${shim_dir}/${tool}" || return 1
+        else
+            ln -s "${dir}/${tool}" "${shim_dir}/${tool}" || return 1
+        fi
+    done
+    printf '%s\n' "${dir}" > "${shim_dir}/../source" || return 1
+    use_adaptive_editor_paths
+}
+
+# _pq_ssh_describe <path>
+#
+# Prints a path with the OpenSSH version found beside it.
+function _pq_ssh_describe() {
+    local -r active="${1}"
+    local version
+    if [ -z "${active}" ]; then
+        printf '%s\n' "not on PATH"
+        return 0
+    fi
+    version="$(_pq_ssh_version "${active%/*}")"
+    if [ -n "${version}" ]; then
+        printf '%s\n' "${active} {{DIM}}(${version}){{RESET}}"
+    else
+        printf '%s\n' "${active}"
+    fi
+}
+
+# bootstrap_pq_ssh_precedence [--yes]
+#
+# Checks that the OpenSSH tools found first on PATH are a build that supports
+# post-quantum keys, when one is installed anywhere. Otherwise offers to give
+# that build precedence; `--yes` does so without asking. Returns non-zero only
+# when the fix was tried and failed.
+function bootstrap_pq_ssh_precedence() {
+    local -r assume_yes="${1:-}"
+    local dir shadowed tool active version
+    local -a lines=()
+    dir="$(_pq_ssh_capable_dir)" || return 0
+    shadowed="$(_pq_ssh_shadowed "${dir}")"
+    [ -n "${shadowed}" ] || return 0
+    version="$(_pq_ssh_version "${dir}")"
+    if [ -n "${version}" ]; then
+        version=" {{DIM}}(${version}){{RESET}}"
+    fi
+
+    while IFS=$'\t' read -r tool active; do
+        lines+=("{{BOLD}}${tool}{{RESET}} → $(_pq_ssh_describe "${active}")")
+    done <<< "${shadowed}"
+    logc "    - {{YELLOW}}WARN:{{RESET}} post-quantum OpenSSH is installed in {{BOLD}}${dir}{{RESET}}${version}, but these commands run another copy:"
+    _bootstrap_list "${lines[@]}"
+
+    if [ "${assume_yes}" != "--yes" ] && ! confirm "Run the SSH tools from ${dir} first?"; then
+        BOOTSTRAP_TODO+=("put ${dir} before older OpenSSH copies in PATH")
+        return 0
+    fi
+
+    if _pq_ssh_link_tools "${dir}" && [ -z "$(_pq_ssh_shadowed "${dir}")" ]; then
+        logc "    - linked the post-quantum SSH tools into {{BOLD}}$(adaptive_ssh_shim_dir){{RESET}}, which now comes first on PATH"
+        BOOTSTRAP_INSTALLED+=("post-quantum SSH tools on PATH")
+        if is_windows; then
+            BOOTSTRAP_TODO+=("make Git use it: git config --global core.sshCommand \"$(cygpath -m "${dir}/ssh.exe" 2> /dev/null || echo "${dir}/ssh")\"")
+        fi
+        return 0
+    fi
+    logc "    - {{YELLOW}}WARN:{{RESET}} could not put the post-quantum SSH tools first on PATH"
+    BOOTSTRAP_FAILED+=("post-quantum SSH tools on PATH")
+    return 1
+}
+
+# _pq_ssh_command_path <command line>
+#
+# Prints the program of a command line such as git's `core.sshCommand`,
+# allowing for a quoted path with spaces, as a path Bash can test.
+function _pq_ssh_command_path() {
+    local program="${1}"
+    case "${program}" in
+        \"*) program="${program#\"}"; program="${program%%\"*}" ;;
+        \'*) program="${program#\'}"; program="${program%%\'*}" ;;
+        *) program="${program%% *}" ;;
+    esac
+    if is_windows && has_command "cygpath"; then
+        program="$(cygpath -u "${program}")"
+    fi
+    printf '%s\n' "${program}"
+}
+
+# bootstrap_pq_ssh_side_channels
+#
+# Reports older OpenSSH copies that PATH does not choose: git's configured SSH
+# command and, on macOS, the ssh-agent Apple starts for every login session.
+function bootstrap_pq_ssh_side_channels() {
+    local setting value program
+    if has_command "git"; then
+        for setting in GIT_SSH_COMMAND GIT_SSH core.sshCommand; do
+            case "${setting}" in
+                GIT_SSH_COMMAND) value="${GIT_SSH_COMMAND:-}" ;;
+                GIT_SSH) value="${GIT_SSH:-}" ;;
+                *) value="$(git config --global --get core.sshCommand 2> /dev/null)" || value="" ;;
+            esac
+            [ -n "${value}" ] || continue
+            if [ "${setting}" = GIT_SSH ]; then
+                # GIT_SSH names a program, never a command line
+                program="$(_pq_ssh_command_path "\"${value}\"")"
+            else
+                program="$(_pq_ssh_command_path "${value}")"
+            fi
+            # A bare name follows PATH, which the precedence check already covers
+            [[ "${program}" == */* ]] || break
+            if [ -x "${program}" ] && ! _pq_ssh_dir_supported "${program%/*}"; then
+                logc "    - {{YELLOW}}WARN:{{RESET}} git uses {{BOLD}}${program}{{RESET}} from {{BOLD}}${setting}{{RESET}}, which does not support post-quantum keys"
+                BOOTSTRAP_TODO+=("point ${setting} at a post-quantum ssh")
+            fi
+            # Git only uses the first of these that is set
+            break
+        done
+    fi
+
+    if is_mac && [[ "${SSH_AUTH_SOCK:-}" == */com.apple.launchd.*/Listeners ]] \
+        && pq_ssh_supported && ! _pq_ssh_dir_supported /usr/bin; then
+        logc "    - {{YELLOW}}WARN:{{RESET}} the ssh-agent macOS starts is Apple's older OpenSSH, so {{BOLD}}ssh-add{{RESET}} cannot load post-quantum keys into it"
+        BOOTSTRAP_TODO+=("run the post-quantum ssh-agent instead of Apple's (e.g. eval \"\$(ssh-agent -s)\" at login)")
+    fi
+}
+
 # _pq_ssh_sshd
 #
 # Prints the path to an SSH server the bootstrap can manage. Fails on macOS and
@@ -2200,12 +2477,10 @@ function _pq_ssh_upgrade() {
 
     _bootstrap_refresh_path
     hash -r
-    if ! pq_ssh_supported; then
-        if is_mac; then
-            logc "    - if Apple's {{BOLD}}ssh{{RESET}} is still active, put ${mgr}'s bin directory before /usr/bin in PATH"
-        fi
-        return 1
-    fi
+    # The upgrade often lands behind the system's own copy, as Homebrew's
+    # does behind Apple's /usr/bin on macOS
+    bootstrap_pq_ssh_precedence --yes || return 1
+    pq_ssh_supported || return 1
 
     # UseKeychain is an Apple extension that any other OpenSSH refuses to parse
     local -r config="${HOME}/.ssh/config"
@@ -2814,11 +3089,14 @@ function bootstrap_step_ai_agents() {
 # not implemented yet.
 function bootstrap_step_pq_ssh() {
     logc "\n{{BOLD}}10. Post-quantum SSH{{RESET}}"
+    if is_windows; then
+        bootstrap_pq_ssh_precedence
+        bootstrap_pq_ssh_side_channels
+        logc "    - key setup is not yet implemented on {{BOLD}}Windows{{RESET}}"
+        return 0
+    fi
     if ! is_linux && ! is_mac; then
-        local name
-        name="$(os)"
-        is_windows && name="Windows"
-        logc "    - skipped: not yet implemented on {{BOLD}}${name}{{RESET}}"
+        logc "    - skipped: not yet implemented on {{BOLD}}$(os){{RESET}}"
         return 0
     fi
     if is_mac; then
@@ -2829,6 +3107,9 @@ function bootstrap_step_pq_ssh() {
     local -a missing=()
     local sshd="" needs_upgrade=0 needs_server=0 needs_user_key=0 needs_rsa_key=0
     sshd="$(_pq_ssh_sshd)" || sshd=""
+
+    # An installed post-quantum OpenSSH behind an older copy needs no upgrade
+    bootstrap_pq_ssh_precedence
 
     if ! pq_ssh_supported; then
         needs_upgrade=1
@@ -2856,6 +3137,7 @@ function bootstrap_step_pq_ssh() {
 
     if [ "${#missing[@]}" -eq 0 ]; then
         logc "    - post-quantum SSH keys are already enabled"
+        bootstrap_pq_ssh_side_channels
         _ssh_protect_private_keys
         return 0
     fi
@@ -2896,6 +3178,7 @@ function bootstrap_step_pq_ssh() {
         BOOTSTRAP_TODO+=("add ${user_key}.pub to the hosts that support it")
     fi
 
+    bootstrap_pq_ssh_side_channels
     _ssh_protect_private_keys
 }
 
