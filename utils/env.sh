@@ -61,6 +61,28 @@ function adaptive_editor_install_dir() {
     printf '%s\n' "${HOME}/.local/share/adaptive"
 }
 
+# repair_shell_var
+#
+# Turns $SHELL back into an absolute path when it holds a bare name such as
+# `zsh`. OpenSSH, editors and other tools run commands through $SHELL and
+# refuse a value that is not a path. Earlier versions of adaptive.sh caused
+# this, so it repairs shells started before that fix. Works in Bash and zsh.
+function repair_shell_var() {
+    case "${SHELL:-}" in
+        "" | /*) return 0 ;;
+    esac
+    local resolved=""
+    if [ -n "${ZSH_VERSION:-}" ]; then
+        resolved="$(whence -p "${SHELL}" 2> /dev/null)"
+    else
+        resolved="$(type -P "${SHELL}" 2> /dev/null)"
+    fi
+    if [ -z "${resolved}" ] || [ ! -x "${resolved}" ]; then
+        return 1
+    fi
+    export SHELL="${resolved}"
+}
+
 # adaptive_ssh_shim_dir
 #
 # Prints the directory of links to the post-quantum OpenSSH tools. Its

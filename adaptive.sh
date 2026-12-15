@@ -217,6 +217,9 @@ function adaptive_bootstrap() {
     : > "${marker}"
 
     local rc=0
+    if declare -f repair_shell_var > /dev/null 2>&1; then
+        repair_shell_var
+    fi
     bash "${ADAPTIVE_SHELL}/utils/bootstrap.sh" adaptive_bootstrap_run "${BASH_VERSION:-}" || rc=$?
 
     # Pick up whatever was just installed in *this* shell: new PATH
@@ -261,6 +264,7 @@ function adaptive_setup() {
     # shellcheck source="./reports/aliases.sh"
     source "${REPORTS}/aliases.sh"
 
+    repair_shell_var
     # Add tool directories before detecting commands for aliases.
     append_to_path # Add detected paths (e.g., ~/.local/bin, ~/.cargo/bin) to PATH
     use_adaptive_editor_paths
@@ -633,20 +637,23 @@ function adaptive_setup() {
         fi
     fi
 
+    # A shell name for the tools below. Never assign it to SHELL, which
+    # programs like ssh run as a path and inherit from this shell.
+    local shell_name
+    shell_name="$(get_shell)"
+
     if has_command "atuin"; then
-        SHELL="$(get_shell)"
-        eval "$(atuin init "${SHELL}" --disable-up-arrow)"
+        eval "$(atuin init "${shell_name}" --disable-up-arrow)"
     fi
 
     if has_command "direnv"; then
-        SHELL="$(get_shell)"
-        eval "$(direnv hook "${SHELL}")"
+        eval "$(direnv hook "${shell_name}")"
     fi
 
     # zoxide must init last — after compinit and after every other tool
     # that hooks the prompt or cd (starship, atuin, direnv).
     if has_command "zoxide"; then
-        eval "$(zoxide init "$(get_shell)")"
+        eval "$(zoxide init "${shell_name}")"
     fi
 
     log ""

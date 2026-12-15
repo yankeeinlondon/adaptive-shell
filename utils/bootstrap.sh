@@ -3672,6 +3672,8 @@ function _bootstrap_step_pq_ssh_keys() {
 # AI agents and post-quantum SSH. Returns non-zero when a requested step fails.
 function adaptive_bootstrap_run() {
     local where
+    # ssh and the installers run commands through $SHELL
+    repair_shell_var || true
     where="$(os)"
     if is_windows; then
         where="windows"
