@@ -1290,10 +1290,46 @@ _bootstrap_exec() {
         ])
       })
 
-      it('reports an older node that still comes first in PATH', () => {
+      const prefixNode = `mkdir -p "$HOME/bin" && printf '#!/bin/sh\\necho v24.1.0\\n' > "$HOME/bin/node" && chmod +x "$HOME/bin/node"`
+
+      it('fails when n leaves no Node.js 24 behind', () => {
         const result = runBootstrap({ commands: installed, script: `${oldNode}\nnode() { echo v20.0.0; }\n${runJavaScriptStep}` })
+        const plain = result.stderr.replace(/\x1b\[[0-9;]*m/g, '')
         expect(result.code).toBe(1)
-        expect(result.stderr).toContain('comes before')
+        expect(plain).toContain('Failed: Node.js 24')
+        expect(plain).toContain('bin/node is not Node.js 24')
+        expect(plain).not.toContain('comes before')
+      })
+
+      it('records a follow-up when an older node hides the new Node.js 24', () => {
+        const result = runBootstrap({
+          commands: installed,
+          script: `${oldNode}
+node() { echo v20.0.0; }
+eval "shadowed_$(declare -f _bootstrap_exec)"
+_bootstrap_exec() {
+  shadowed__bootstrap_exec "$@" || return
+  case "$*" in *' 24') ${prefixNode} ;; esac
+}
+${runJavaScriptStep}`
+        })
+        const plain = result.stderr.replace(/\x1b\[[0-9;]*m/g, '')
+        expect(result.calls).toEqual(['npm install -g n', n24])
+        expect(plain).toContain('Installed: Node.js 24')
+        expect(plain).not.toContain('Failed:')
+        expect(plain).toMatch(/To do: put \S+\/bin before \S+ in PATH to use Node\.js 24/)
+        expect(plain).toContain('comes before')
+        expect(result.code).toBe(0)
+      })
+
+      it('does not reinstall a Node.js 24 that an older node hides', () => {
+        const result = runBootstrap({ commands: installed, script: `${oldNode}\n${prefixNode}\n${runJavaScriptStep}` })
+        const plain = result.stderr.replace(/\x1b\[[0-9;]*m/g, '')
+        expect(result.calls).toEqual([])
+        expect(result.stdout).toBe('')
+        expect(plain).not.toContain('Installed:')
+        expect(plain).toMatch(/To do: put \S+\/bin before \S+ in PATH to use Node\.js 24/)
+        expect(result.code).toBe(0)
       })
 
       it('leaves Node.js 24 and newer alone', () => {

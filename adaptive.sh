@@ -161,7 +161,8 @@ function _adaptive_report_cmd_e() {
         esac
     elif [[ -n "${BASH_VERSION:-}" ]]; then
         binding="$(bind -X 2> /dev/null)" || binding=""
-        if [[ "${binding}" == *'"\C-x\C-e" "edit_prompt"'* ]]; then
+        # Some Bash versions print a colon after the keys
+        if [[ "${binding}" == *'"\C-x\C-e" "edit_prompt"'* || "${binding}" == *'"\C-x\C-e": "edit_prompt"'* ]]; then
             logc "    - Cmd+E shell binding is ready. The terminal must send Ctrl+X, then Ctrl+E"
             return 0
         fi

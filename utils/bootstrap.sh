@@ -850,9 +850,11 @@ function _node_upgrade_supported() {
 # upgrade_node_to_24
 #
 # Makes Node.js 24 the default with `n`, since many distros still ship an older
-# release. Returns true only when the active `node` is 24 or newer.
+# release. Returns true only when the active `node` is 24 or newer, and 2
+# when Node.js 24 is installed but an older `node` comes first in PATH.
 function upgrade_node_to_24() {
     _node_at_least 24 0 && return 0
+    _node_24_shadowed && return 2
 
     logc "    - upgrading {{BOLD}}{{BLUE}}Node.js{{RESET}} to version 24 {{DIM}}(n){{RESET}}"
     # n downloads Node.js with either of these
@@ -874,10 +876,34 @@ function upgrade_node_to_24() {
     fi
     hash -r
 
-    if ! _node_at_least 24 0; then
-        logc "    - {{YELLOW}}WARN:{{RESET}} an older {{BOLD}}node{{RESET}} comes before ${N_PREFIX:-/usr/local}/bin in PATH"
-        return 1
-    fi
+    _node_at_least 24 0 && return 0
+    _node_24_shadowed && return 2
+    logc "    - {{YELLOW}}WARN:{{RESET}} {{BOLD}}n{{RESET}} finished, but ${N_PREFIX:-/usr/local}/bin/node is not Node.js 24"
+    return 1
+}
+
+# _node_24_shadowed
+#
+# Returns true when `n` has installed Node.js 24 or newer but PATH selects an
+# older `node` from another directory.
+function _node_24_shadowed() {
+    _node_at_least 24 0 && return 1
+    _node_at_least 24 0 "${N_PREFIX:-/usr/local}/bin/node"
+}
+
+# _bootstrap_report_shadowed_node
+#
+# Names the directory whose older `node` hides the Node.js 24 from `n` and
+# leaves a follow-up to reorder PATH.
+function _bootstrap_report_shadowed_node() {
+    local -r prefix_bin="${N_PREFIX:-/usr/local}/bin"
+    local old_dir
+    old_dir="$(type -P node 2> /dev/null)" || old_dir=""
+    old_dir="${old_dir%/*}"
+    [ -n "${old_dir}" ] || old_dir="the older node"
+    logc "    - {{BOLD}}Node.js 24{{RESET}} is installed in ${prefix_bin}"
+    logc "    - {{YELLOW}}WARN:{{RESET}} the older {{BOLD}}node{{RESET}} $(node --version 2> /dev/null) in ${old_dir} comes before ${prefix_bin} in PATH"
+    BOOTSTRAP_TODO+=("put ${prefix_bin} before ${old_dir} in PATH to use Node.js 24")
 }
 
 # install_bun_for_host
@@ -1266,15 +1292,20 @@ function _nixos_runs_generic_binaries() {
     [ -e /lib64/ld-linux-x86-64.so.2 ] || [ -e /lib/ld-linux-aarch64.so.1 ]
 }
 
-# _node_at_least <major> <minor>
+# _node_at_least <major> <minor> [node_bin]
 #
-# Returns true when `node` is installed at version >= major.minor.
+# Returns true when `node` is installed at version >= major.minor. Pass a
+# path to check that binary instead of the one PATH selects.
 function _node_at_least() {
-    local -r want_major="${1:?}" want_minor="${2:?}"
-    has_command "node" || return 1
+    local -r want_major="${1:?}" want_minor="${2:?}" node_bin="${3:-node}"
+    if [ "${node_bin}" = node ]; then
+        has_command "node" || return 1
+    else
+        [ -x "${node_bin}" ] || return 1
+    fi
 
     local version major minor
-    version="$(node --version 2> /dev/null)" || return 1
+    version="$("${node_bin}" --version 2> /dev/null)" || return 1
     version="${version#v}"
     major="${version%%.*}"
     minor="${version#*.}"
@@ -2897,6 +2928,10 @@ function _bootstrap_offer_node_24() {
     if ! _node_upgrade_supported || _node_at_least 24 0; then
         return 0
     fi
+    if _node_24_shadowed; then
+        _bootstrap_report_shadowed_node
+        return 0
+    fi
     logc "    - {{YELLOW}}Node.js $(node --version 2> /dev/null) is older than v24{{RESET}}"
     confirm "Upgrade to Node.js 24?" || return 0
     _bootstrap_upgrade_node
@@ -2904,16 +2939,26 @@ function _bootstrap_offer_node_24() {
 
 # _bootstrap_upgrade_node
 #
-# Upgrades an older Node.js to version 24 and records the outcome.
+# Upgrades an older Node.js to version 24 and records the outcome. A Node.js
+# 24 that an older `node` hides in PATH becomes a follow-up, not a failure.
 function _bootstrap_upgrade_node() {
     if ! _node_upgrade_supported || _node_at_least 24 0; then
         return 0
     fi
-    if upgrade_node_to_24; then
-        BOOTSTRAP_INSTALLED+=("Node.js 24")
-    else
-        BOOTSTRAP_FAILED+=("Node.js 24")
+    if _node_24_shadowed; then
+        _bootstrap_report_shadowed_node
+        return 0
     fi
+    local rc=0
+    upgrade_node_to_24 || rc=$?
+    case "${rc}" in
+        0) BOOTSTRAP_INSTALLED+=("Node.js 24") ;;
+        2)
+            BOOTSTRAP_INSTALLED+=("Node.js 24")
+            _bootstrap_report_shadowed_node
+            ;;
+        *) BOOTSTRAP_FAILED+=("Node.js 24") ;;
+    esac
 }
 
 # bootstrap_step_javascript
