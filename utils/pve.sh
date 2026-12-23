@@ -268,9 +268,10 @@ function whereami() {
     if [[ "$json" == true ]]; then
         printf '%s\n' "$location"
     elif [[ "$quiet" == true ]]; then
-        jq -r '"\(.node):\(.vmid)"' <<< "$location"
+        # jq ends lines with CRLF on Windows
+        jq -r '"\(.node):\(.vmid)"' <<< "$location" | tr -d '\r'
     else
-        jq -r '"Hostname:  \(.hostname)\nNode:      \(.node)\nVMID:      \(.vmid)\nType:      \(.type)"' <<< "$location"
+        jq -r '"Hostname:  \(.hostname)\nNode:      \(.node)\nVMID:      \(.vmid)\nType:      \(.type)"' <<< "$location" | tr -d '\r'
     fi
 }
 

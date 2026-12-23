@@ -2696,6 +2696,9 @@ function _pq_ssh_create_rsa_key() {
 # are recognized by content, so renamed keys count and config files do not.
 # Symlinks and files owned by someone else are left alone.
 function _ssh_protect_private_keys() {
+    # Git Bash cannot store these modes, so every run would try again
+    is_windows && return 0
+
     local key changed=0 failed=0
     for key in "${HOME}/.ssh/"*; do
         if [ ! -f "${key}" ] || [ -L "${key}" ] || [ ! -O "${key}" ]; then

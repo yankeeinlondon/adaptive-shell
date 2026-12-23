@@ -697,8 +697,8 @@ function installed_bun() {
     if ! has_command "bun"; then return; fi
     # bun pm ls -g outputs: └── package@version or ├── package@version
     bun pm ls -g 2>/dev/null | \
-        grep -E '^[└├]' | \
-        sed 's/^[└├]── //' | \
+        grep -E '^(└|├)' | \
+        sed -E 's/^(└|├)── //' | \
         sed 's/@[0-9].*//' | \
         _filter_and_link "bun" "https://www.npmjs.com/package/{{PKG}}" "" "$@"
 }
