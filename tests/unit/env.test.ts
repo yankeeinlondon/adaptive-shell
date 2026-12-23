@@ -40,6 +40,33 @@ rm -f "$config"`)
     })
   })
 
+  describe('warn_archived_ssh_keys()', () => {
+    const shells = (['bash', 'zsh'] as const).filter(shell => isShellAvailable(shell))
+    const run = (shell: 'bash' | 'zsh', files: string[], interactive = true) => runInShell(shell, `
+home="$(mktemp -d)"; mkdir "$home/.ssh"
+for name in ${files.join(' ')}; do : > "$home/.ssh/$name"; done
+${shell === 'bash' ? 'bash --noprofile --norc' : 'zsh -df'} ${interactive ? '-ic' : '-c'} '
+HOME="$1"; source ./utils/env.sh
+logc() { echo "$*"; }
+warn_archived_ssh_keys; echo "rc=$?"' _ "$home" 2>/dev/null
+rm -rf "$home"`)
+
+    it.each(shells)('names the archived private keys and nothing else (%s)', shell => {
+      const { stdout } = run(shell, ['id_rsa', 'id_rsa.pub', 'id_mldsa44_ed25519', 'id_rsa_old', 'id_rsa_old.pub',
+        'id_rsa_old2', 'id_ed25519_old', 'id_ed25519_old-cert.pub'])
+      expect(stdout).toContain('~/.ssh{{RESET}}: id_rsa_old, id_rsa_old2, id_ed25519_old\n')
+      expect(stdout).toContain('adaptive_bootstrap')
+    })
+
+    it.each(shells)('says nothing without archived keys (%s)', shell => {
+      expect(run(shell, ['id_rsa', 'id_rsa.pub', 'id_mldsa44_ed25519']).stdout).toBe('rc=0')
+    })
+
+    it.each(shells)('says nothing in a non-interactive shell (%s)', shell => {
+      expect(run(shell, ['id_rsa_old'], false).stdout).toBe('rc=0')
+    })
+  })
+
   it('adaptive.sh never assigns a shell name to SHELL', () => {
     const source = readFileSync(join(REPO_ROOT, 'adaptive.sh'), 'utf-8')
     expect(source).not.toMatch(/(^|[\s;])(export\s+)?SHELL=/m)

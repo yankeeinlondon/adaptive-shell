@@ -655,6 +655,8 @@ function adaptive_setup() {
         eval "$(zoxide init "${shell_name}")"
     fi
 
+    warn_archived_ssh_keys
+
     log ""
     logc "{{DIM}}* use the {{BOLD}}{{GREEN}}about{{RESET}} {{ITALIC}}function{{RESET}} to get details on this machine"
 

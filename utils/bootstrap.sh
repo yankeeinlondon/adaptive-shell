@@ -3574,27 +3574,29 @@ function _pq_ssh_new_public_keys() {
 
 # _pq_ssh_hosts_state
 #
-# Prints the file recording which hosts were handled for the current keys.
+# Prints the file recording which hosts hold the post-quantum key without being
+# able to use it yet.
 function _pq_ssh_hosts_state() {
     printf '%s\n' "$(adaptive_editor_install_dir)/ssh/hosts"
 }
 
 # _pq_ssh_keys_id <rsa key>
 #
-# Prints a checksum of the new public keys, so hosts are offered again after
+# Prints a checksum of the new public keys, so a record stops counting after
 # another key change.
 function _pq_ssh_keys_id() {
     local keys sum
     keys="$(_pq_ssh_new_public_keys "$1")" || return 1
     sum="$(printf '%s\n' "${keys}" | cksum)" || return 1
-    # Older records did not verify the identity used for authentication.
-    printf 'verified-%s\n' "${sum%% *}"
+    # Earlier versions recorded every host they had handled under other prefixes
+    printf 'rsa-only-%s\n' "${sum%% *}"
 }
 
-# _pq_ssh_host_handled <alias> <keys id>
+# _pq_ssh_host_rsa_only <alias> <keys id>
 #
-# Returns true when the host was already updated or found not to need it.
-function _pq_ssh_host_handled() {
+# Returns true when the host was given these keys but only accepts the RSA one,
+# because its OpenSSH predates post-quantum keys.
+function _pq_ssh_host_rsa_only() {
     local -r state="$(_pq_ssh_hosts_state)"
     [ -r "${state}" ] || return 1
     grep -qxF "$(printf '%s\t%s' "${1}" "${2}")" "${state}"
@@ -3602,9 +3604,10 @@ function _pq_ssh_host_handled() {
 
 # _pq_ssh_record_host <alias> <keys id>
 #
-# Records that a host needs nothing more for the current keys.
+# Records that a host holds the current keys but only accepts the RSA one.
 function _pq_ssh_record_host() {
     local -r state="$(_pq_ssh_hosts_state)"
+    _pq_ssh_host_rsa_only "$1" "$2" && return 0
     mkdir -p "${state%/*}" && printf '%s\t%s\n' "${1}" "${2}" >> "${state}"
 }
 
@@ -3624,6 +3627,7 @@ REMOTE
 #
 # Logs in without reusing an existing connection. A debug log can be used to
 # verify which identity authenticated, since configured identity files still apply.
+# Set BOOTSTRAP_SSH_BATCH to keep ssh from asking for anything.
 function _pq_ssh_login() {
     local -r alias="${1}" key="${2}" algorithms="${3}" debug_log="${4}"
     shift 4
@@ -3632,6 +3636,9 @@ function _pq_ssh_login() {
         -o PreferredAuthentications=publickey -o IdentitiesOnly=yes -i "${key}")
     if [ -n "${algorithms}" ]; then
         options+=(-o "PubkeyAcceptedAlgorithms=${algorithms}")
+    fi
+    if [ -n "${BOOTSTRAP_SSH_BATCH:-}" ]; then
+        options+=(-o BatchMode=yes)
     fi
     if [ -n "${debug_log}" ]; then
         options+=(-v -E "${debug_log}")
@@ -3667,6 +3674,58 @@ function _pq_ssh_works() (
         END { exit !authenticated }
     ' "${debug_log}"
 )
+
+# _pq_ssh_probe <alias> <key> <algorithms>
+#
+# Prints whether a host takes a key, without ever prompting:
+#
+# - `accepted` when the server accepts the key, even if a passphrase keeps this
+#   check from finishing the login
+# - `unreachable` when no connection could be made
+# - `refused` for anything else
+function _pq_ssh_probe() (
+    local info fingerprint debug_log
+    info="$(ssh-keygen -E sha256 -lf "$2.pub" 2> /dev/null < /dev/null)" || info=""
+    read -r _ fingerprint _ <<< "${info}"
+    if [[ "${fingerprint}" != SHA256:* ]] || ! debug_log="$(mktemp)"; then
+        echo "refused"
+        return 0
+    fi
+    trap 'rm -f "${debug_log}"' EXIT
+    _pq_ssh_login "$1" "$2" "$3" "${debug_log}" true < /dev/null > /dev/null 2>> "${debug_log}" || true
+    awk -v fingerprint="${fingerprint}" '
+        { sub(/\r$/, "") }
+        /^debug1: Server accepts key:/ {
+            for (i = 1; i <= NF; i++) if ($i == fingerprint) accepted = 1
+        }
+        /^ssh: connect to host / || /^ssh: Could not resolve hostname / ||
+        /^Connection (closed|reset|timed out)/ || /^Connection to .* timed out/ { unreachable = 1 }
+        /^debug1: Authentications that can continue:/ { reached = 1 }
+        END { print accepted ? "accepted" : (unreachable && !reached ? "unreachable" : "refused") }
+    ' "${debug_log}"
+)
+
+# _pq_ssh_check_host <alias> <rsa key> <forge: 0|1>
+#
+# Prints the best new key a host accepts today (`pq` or `rsa`), `none`, or
+# `unreachable`. Git hosting services are only asked about the RSA key.
+function _pq_ssh_check_host() {
+    local -r alias="${1}" rsa="${2}" pq="${HOME}/.ssh/id_mldsa44_ed25519"
+    local status
+    if [ "${3}" -eq 0 ] && [ -r "${pq}" ] && [ -r "${pq}.pub" ] && pq_ssh_supported; then
+        status="$(BOOTSTRAP_SSH_BATCH=1 _pq_ssh_probe "${alias}" "${pq}" "ssh-mldsa44-ed25519")"
+        case "${status}" in
+            accepted) echo "pq"; return 0 ;;
+            unreachable) echo "unreachable"; return 0 ;;
+        esac
+    fi
+    status="$(BOOTSTRAP_SSH_BATCH=1 _pq_ssh_probe "${alias}" "${rsa}" "rsa-sha2-512,rsa-sha2-256")"
+    case "${status}" in
+        accepted) echo "rsa" ;;
+        unreachable) echo "unreachable" ;;
+        *) echo "none" ;;
+    esac
+}
 
 # _pq_ssh_update_host <alias> <new RSA key> <login key>...
 #
@@ -3754,23 +3813,23 @@ function _pq_ssh_write_prompt() {
 
 # bootstrap_pq_ssh_hosts
 #
-# Offers to add the post-quantum and RSA 4096 keys to every host named in the
-# SSH config, logging in with an archived key or another key the host still
-# accepts. Git hosting services are only checked, since their keys are added
-# in their web settings.
+# Checks on every run that each host named in the SSH config accepts the
+# post-quantum key, or the RSA 4096 key as a fallback. Offers to add both to the
+# hosts that do not, logging in with an archived key or another key the host
+# still accepts. Git hosting services are only checked, since their keys are
+# added in their web settings.
 function bootstrap_pq_ssh_hosts() {
     local -r rsa="${HOME}/.ssh/id_rsa"
-    local keys_id alias settings diagnostic hostname target
+    local keys_id alias settings diagnostic hostname
     has_command "ssh" || return 0
     [ -r "${rsa}.pub" ] && [ "$(_ssh_key_bits "${rsa}")" -ge 4096 ] || return 0
     keys_id="$(_pq_ssh_keys_id "${rsa}")" || return 0
     diagnostic="$(mktemp)" || return 1
 
-    local -a hosts=() labels=() targets=() logins=() forges=()
+    local -a hosts=() targets=() logins=() is_forge=()
     local invalid=0
     while IFS= read -r alias; do
         [ -n "${alias}" ] || continue
-        _pq_ssh_host_handled "${alias}" "${keys_id}" && continue
         if ! settings="$(ssh -G -T -- "${alias}" 2> "${diagnostic}" < /dev/null)"; then
             printf '    - Could not resolve SSH configuration for %s\n' "${alias}" >&2
             cat "${diagnostic}" >&2
@@ -3779,17 +3838,14 @@ function bootstrap_pq_ssh_hosts() {
             continue
         fi
         hostname="$(_pq_ssh_setting "${settings}" hostname)" || hostname="${alias}"
-        target="$(_pq_ssh_setting "${settings}" user)@${hostname}:$(_pq_ssh_setting "${settings}" port)"
         hosts+=("${alias}")
-        targets+=("${alias}"$'\t'"${target}")
+        targets+=("$(_pq_ssh_setting "${settings}" user)@${hostname}:$(_pq_ssh_setting "${settings}" port)")
         if _pq_ssh_is_forge "${hostname}"; then
-            # An empty key list marks a host that is only checked
+            is_forge+=(1)
             logins+=("")
-            forges+=("${alias}")
-            labels+=("{{BOLD}}${alias}{{RESET}} {{DIM}}(${target}; checked only, it takes keys in its web settings){{RESET}}")
         else
+            is_forge+=(0)
             logins+=("$(_pq_ssh_login_keys "${settings}")")
-            labels+=("{{BOLD}}${alias}{{RESET}} {{DIM}}(${target}){{RESET}}")
         fi
     done < <(_pq_ssh_config_hosts)
     rm -f "${diagnostic}"
@@ -3800,74 +3856,109 @@ function bootstrap_pq_ssh_hosts() {
     fi
     [ "${#hosts[@]}" -gt 0 ] || return 0
 
-    logc "    - these hosts in ~/.ssh/config have not been checked for your new keys:"
+    logc "    - checking which of the ${#hosts[@]} host(s) in ~/.ssh/config accept your new keys"
+    local i=0 checks
+    checks="$(mktemp -d)" || return 1
+    while [ "${i}" -lt "${#hosts[@]}" ]; do
+        _pq_ssh_check_host "${hosts[${i}]}" "${rsa}" "${is_forge[${i}]}" > "${checks}/${i}" &
+        i=$((i + 1))
+        # A few at a time, so unreachable hosts do not add up their timeouts
+        [ $((i % 8)) -ne 0 ] || wait
+    done
+    wait
+
+    local status
+    local -a pending=() labels=() manual=() forges=() unreachable=() refused=() login_keys=()
+    i=0
+    while [ "${i}" -lt "${#hosts[@]}" ]; do
+        alias="${hosts[${i}]}"
+        status="$(cat "${checks}/${i}")"
+        case "${status}" in
+            pq) logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: accepts your post-quantum key" ;;
+            unreachable)
+                logc "    - {{YELLOW}}WARN:{{RESET}} {{BOLD}}${alias}{{RESET}}: could not be reached"
+                unreachable+=("${alias}")
+                ;;
+            *)
+                if [ "${is_forge[${i}]}" -eq 1 ]; then
+                    if [ "${status}" = rsa ]; then
+                        logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: accepts your RSA 4096 key"
+                    else
+                        logc "    - {{BOLD}}${alias}{{RESET}}: {{DIM}}does not accept your RSA 4096 key yet{{RESET}}"
+                        forges+=("${alias}")
+                    fi
+                elif [ "${status}" = rsa ] && { ! pq_ssh_supported || [ ! -r "${HOME}/.ssh/id_mldsa44_ed25519.pub" ]; }; then
+                    logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: accepts your RSA 4096 key"
+                elif [ "${status}" = rsa ] && _pq_ssh_host_rsa_only "${alias}" "${keys_id}"; then
+                    logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: accepts your RSA 4096 key {{DIM}}(it has the post-quantum key, but its OpenSSH does not accept it){{RESET}}"
+                else
+                    # The key that already works is the best way in
+                    [ "${status}" != rsa ] || logins[i]="${rsa}"$'\n'"${logins[${i}]}"
+                    pending+=("${i}")
+                    if [ "${status}" = rsa ]; then
+                        labels+=("{{BOLD}}${alias}{{RESET}} {{DIM}}(${targets[${i}]}; only accepts your RSA 4096 key){{RESET}}")
+                    else
+                        labels+=("{{BOLD}}${alias}{{RESET}} {{DIM}}(${targets[${i}]}){{RESET}}")
+                    fi
+                fi
+                ;;
+        esac
+        i=$((i + 1))
+    done
+    rm -rf "${checks}"
+
+    if [ "${#unreachable[@]}" -gt 0 ]; then
+        BOOTSTRAP_TODO+=("run adaptive_bootstrap again once $(_bootstrap_join "${unreachable[@]}") can be reached")
+    fi
+    if [ "${#forges[@]}" -gt 0 ]; then
+        logc "    - add {{BOLD}}${rsa}.pub{{RESET}} in the web settings of $(_bootstrap_join "${forges[@]}")"
+        BOOTSTRAP_TODO+=("add ${rsa/#"${HOME}"/\~}.pub to $(_bootstrap_join "${forges[@]}")")
+    fi
+    [ "${#pending[@]}" -gt 0 ] || return 0
+
+    logc "    - these hosts need your new keys:"
     _bootstrap_list "${labels[@]}"
     logc "    - {{DIM}}ssh may ask for key passphrases; keys loaded in ssh-agent are not asked for again{{RESET}}"
-
-    local i=0 result key
-    local -a manual=() login_keys=()
-    if ! confirm "Log in to these ${#hosts[@]} host(s) and add your new keys?"; then
-        while [ "${i}" -lt "${#hosts[@]}" ]; do
-            [ -z "${logins[${i}]}" ] || manual+=("${targets[${i}]}")
-            i=$((i + 1))
+    if ! confirm "Log in to these ${#pending[@]} host(s) and add your new keys?"; then
+        for i in "${pending[@]}"; do
+            manual+=("${hosts[${i}]}"$'\t'"${targets[${i}]}")
         done
-        if [ "${#forges[@]}" -gt 0 ]; then
-            BOOTSTRAP_TODO+=("add ${rsa/#"${HOME}"/\~}.pub to $(_bootstrap_join "${forges[@]}")")
-        fi
-        [ "${#manual[@]}" -gt 0 ] || return 0
         _pq_ssh_write_prompt "${rsa}" "${manual[@]}" || return 0
         logc "    - to update them later, give an AI agent the prompt in {{BOLD}}$(_pq_ssh_prompt_file){{RESET}}"
         BOOTSTRAP_TODO+=("add your new SSH keys to ${#manual[@]} host(s) with the prompt in $(_pq_ssh_prompt_file)")
         return 0
     fi
 
-    forges=()
-    while [ "${i}" -lt "${#hosts[@]}" ]; do
+    local result key
+    for i in "${pending[@]}"; do
         alias="${hosts[${i}]}"
-        if [ -z "${logins[${i}]}" ]; then
-            if _pq_ssh_works "${alias}" "${rsa}" "rsa-sha2-512,rsa-sha2-256"; then
-                logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: RSA 4096 key verified"
-                _pq_ssh_record_host "${alias}" "${keys_id}"
-            else
-                logc "    - {{BOLD}}${alias}{{RESET}}: {{DIM}}does not accept your RSA 4096 key yet{{RESET}}"
-                forges+=("${alias}")
-            fi
-            i=$((i + 1))
-            continue
-        fi
         login_keys=()
         while IFS= read -r key; do
-            login_keys+=("${key}")
+            [ -z "${key}" ] || login_keys+=("${key}")
         done <<< "${logins[${i}]}"
-        result="$(_pq_ssh_update_host "${alias}" "${rsa}" "${login_keys[@]}")"
+        result="$(_pq_ssh_update_host "${alias}" "${rsa}" ${login_keys[@]+"${login_keys[@]}"})"
         case "${result}" in
-            pq)
-                logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: post-quantum and RSA 4096 keys verified"
-                _pq_ssh_record_host "${alias}" "${keys_id}"
+            pq) logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: post-quantum and RSA 4096 keys verified" ;;
+            pq-only)
+                logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: post-quantum key verified {{DIM}}(the RSA 4096 fallback could not be verified){{RESET}}"
                 ;;
             rsa)
                 logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: RSA 4096 key verified"
                 _pq_ssh_record_host "${alias}" "${keys_id}"
                 ;;
-            pq-only)
-                logc "    - {{YELLOW}}WARN:{{RESET}} {{BOLD}}${alias}{{RESET}}: post-quantum key verified, RSA 4096 key could not be verified"
-                manual+=("${targets[${i}]}")
-                ;;
             refused)
-                logc "    - {{BOLD}}${alias}{{RESET}}: {{DIM}}does not accept any earlier key on this machine{{RESET}}"
-                _pq_ssh_record_host "${alias}" "${keys_id}"
+                logc "    - {{YELLOW}}WARN:{{RESET}} {{BOLD}}${alias}{{RESET}}: does not accept any key on this machine"
+                refused+=("${alias}")
                 ;;
             *)
                 logc "    - {{YELLOW}}WARN:{{RESET}} could not update {{BOLD}}${alias}{{RESET}}"
-                manual+=("${targets[${i}]}")
+                manual+=("${alias}"$'\t'"${targets[${i}]}")
                 ;;
         esac
-        i=$((i + 1))
     done
 
-    if [ "${#forges[@]}" -gt 0 ]; then
-        logc "    - add {{BOLD}}${rsa}.pub{{RESET}} in the web settings of $(_bootstrap_join "${forges[@]}")"
-        BOOTSTRAP_TODO+=("add ${rsa/#"${HOME}"/\~}.pub to $(_bootstrap_join "${forges[@]}")")
+    if [ "${#refused[@]}" -gt 0 ]; then
+        BOOTSTRAP_TODO+=("add your new SSH keys by hand to $(_bootstrap_join "${refused[@]}"), which accepts no key on this machine")
     fi
     if [ "${#manual[@]}" -gt 0 ]; then
         _pq_ssh_write_prompt "${rsa}" "${manual[@]}" || true
