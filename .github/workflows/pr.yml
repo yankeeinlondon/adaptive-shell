@@ -21,4 +21,3 @@ jobs:
     with:
         transpile: false
         nodeVersion: '["22.x"]'
-        use_wsl: true
