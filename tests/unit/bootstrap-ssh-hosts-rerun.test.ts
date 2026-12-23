@@ -1,0 +1,156 @@
+import { describe, it, expect } from 'vitest'
+import { runPqStep } from '../helpers/bootstrap'
+import { hosts, fleet, logins, PROMPT } from '../helpers/bootstrap-hosts'
+
+describe('bootstrap.sh', () => {
+  describe('bootstrap_step_pq_ssh()', () => {
+    describe('hosts named in the SSH config', () => {
+      it('checks every host again on the next run and offers those that still need keys', () => {
+        const result = runPqStep(`${fleet}
+bootstrap_pq_ssh_hosts > /dev/null 2>&1
+BOOTSTRAP_TODO=() BOOTSTRAP_FAILED=()
+echo "-- second run"; echo "-- second run" >&2
+bootstrap_pq_ssh_hosts`)
+        const second = result.stdout.split('-- second run')[1]
+        const report = result.stderr.split('-- second run')[1]
+        // legacy cannot use the post-quantum key it was given, so only stranger is left
+        expect(second).toContain('ASKED: Log in to these 1 host(s)')
+        expect(second).toContain('by hand to stranger')
+        expect(second).toContain('add ~/.ssh/id_rsa.pub to gh')
+        expect(report).toMatch(/home\S*: accepts your post-quantum key/)
+        expect(report).toMatch(/legacy\S*: accepts your RSA 4096 key .*its OpenSSH does not accept it/)
+        expect(report).toMatch(/gone\S*: could not be reached/)
+      })
+
+      it('notices a host that stopped accepting the keys', () => {
+        const result = runPqStep(`${hosts}
+host home 10.0.0.2 '~/.ssh/id_rsa'
+remote home 'ssh-rsa OLD\\n'
+bootstrap_pq_ssh_hosts > /dev/null 2>&1
+remote home 'ssh-rsa OLD\\n'
+echo "-- second run"
+bootstrap_pq_ssh_hosts
+show home`)
+        const second = result.stdout.split('-- second run')[1]
+        expect(second).toContain('ASKED: Log in to these 1 host(s)')
+        expect(second).toContain('== home\nssh-rsa OLD\nssh-mldsa44-ed25519 PQ\nssh-rsa NEW\n')
+      })
+
+      it('reports a host that starts accepting the post-quantum key it was given', () => {
+        const result = runPqStep(`${hosts}
+host legacy 10.0.0.3 '~/.ssh/id_rsa'
+remote legacy 'ssh-rsa OLD\\n'
+touch "$HOME/remote/legacy/no-pq"
+bootstrap_pq_ssh_hosts > /dev/null 2>&1
+rm "$HOME/remote/legacy/no-pq"
+bootstrap_pq_ssh_hosts`)
+        expect(result.stderr).toMatch(/legacy\S*: accepts your post-quantum key/)
+      })
+
+      it('asks nothing when every host accepts the post-quantum key, even if the login cannot finish', () => {
+        const result = runPqStep(`${hosts}
+host home 10.0.0.2 '~/.ssh/id_rsa'
+host locked 10.0.0.4 '~/.ssh/id_rsa'
+remote home 'ssh-mldsa44-ed25519 PQ\\n'
+remote locked 'ssh-mldsa44-ed25519 PQ\\n'
+touch "$HOME/remote/locked/partial-auth"
+bootstrap_pq_ssh_hosts`)
+        expect(result.stdout).not.toContain('ASKED')
+        expect(result.calls).toHaveLength(2)
+        expect(result.calls.every(call => call.includes('-o BatchMode=yes'))).toBe(true)
+      })
+
+      it('is satisfied with the post-quantum key when the RSA fallback cannot be verified', () => {
+        const result = runPqStep(`${hosts}
+host home 10.0.0.2 '~/.ssh/id_rsa'
+remote home 'ssh-rsa OLD\\n'
+touch "$HOME/remote/home/other-rsa"
+bootstrap_pq_ssh_hosts`)
+        expect(result.stderr).toMatch(/home\S*: post-quantum key verified .*fallback could not be verified/)
+        expect(result.stdout).toContain('FAILED: \n')
+      })
+
+      it('offers an updated host again after the keys change', () => {
+        const result = runPqStep(`${hosts}
+host legacy 10.0.0.3 '~/.ssh/id_rsa'
+remote legacy 'ssh-rsa OLD\\n'
+touch "$HOME/remote/legacy/no-pq"
+bootstrap_pq_ssh_hosts > /dev/null 2>&1
+echo 'ssh-mldsa44-ed25519 PQ2' > "$HOME/.ssh/id_mldsa44_ed25519.pub"
+echo "-- second run"
+bootstrap_pq_ssh_hosts`)
+        expect(result.stdout.split('-- second run')[1]).toContain('ASKED: Log in to these 1 host(s)')
+      })
+
+      it('writes the prompt for every host when declined', () => {
+        const result = runPqStep(`${fleet}
+confirm() { return 1; }
+bootstrap_pq_ssh_hosts
+cat "$HOME/${PROMPT}"`)
+        expect(logins(result.calls)).toEqual([])
+        for (const alias of ['home', 'legacy', 'plain', 'stranger']) {
+          expect(result.stdout).toContain(`- \`${alias}\` (ken@`)
+        }
+        expect(result.stdout).not.toContain('- `gh`')
+        expect(result.stdout).toContain('ssh -o ControlPath=none -o IdentitiesOnly=yes -i <earlier key> <alias>')
+        expect(result.stdout).toContain('add ~/.ssh/id_rsa.pub to gh')
+        expect(result.stdout).toMatch(/add your new SSH keys to 4 host\(s\) with the prompt in \S+update-authorized-keys\.md/)
+      })
+
+      it('only adds the RSA key when this OpenSSH lacks post-quantum support', () => {
+        const result = runPqStep(`${hosts}
+host home 10.0.0.2 '~/.ssh/id_rsa'
+remote home 'ssh-rsa OLD\\n'
+SUPPORTED=0
+bootstrap_pq_ssh_hosts
+show home`)
+        expect(result.stdout).toContain('== home\nssh-rsa OLD\nssh-rsa NEW\n')
+        expect(result.stderr).toMatch(/home\S*: RSA 4096 key verified/)
+      })
+
+      it('does nothing while the RSA key is still small', () => {
+        const result = runPqStep(`${fleet}\nBITS=2048\nbootstrap_pq_ssh_hosts`)
+        expect(result.stdout).not.toContain('ASKED')
+        expect(result.calls).toEqual([])
+      })
+
+      it('logs in with the most recently retired key', () => {
+        const result = runPqStep(`${hosts}
+echo 'ssh-rsa OLD' > "$HOME/.ssh/id_rsa_old2.pub"; : > "$HOME/.ssh/id_rsa_old2"
+echo 'ssh-rsa OLDEST' > "$HOME/.ssh/id_rsa_old.pub"
+host home 10.0.0.2 '~/.ssh/id_rsa'
+remote home 'ssh-rsa OLD\\n'
+bootstrap_pq_ssh_hosts`)
+        expect(logins(result.calls)[0]).toMatch(/-i \S+\/id_rsa_old2 -- home/)
+      })
+
+      it('runs as part of step 10 on macOS and Linux only', () => {
+        const run = (host: HostKind) => runPqStep(`${fleet}
+user_key; host_key
+_pq_ssh_sshd() { return 1; }
+confirm() { echo "ASKED: $*"; return 1; }
+bootstrap_step_pq_ssh`, { host })
+        expect(run('mac').stdout).toContain('ASKED: Log in to these 4 host(s)')
+        expect(run('linux').stdout).toContain('ASKED: Log in to these 4 host(s)')
+        expect(run('windows').stdout).not.toContain('ASKED: Log in')
+      })
+
+      it('reads host aliases from the config and the files it includes', () => {
+        const result = runPqStep(`
+mkdir -p "$HOME/.ssh/conf.d"
+cat > "$HOME/.ssh/config" <<'CONFIG'
+Include conf.d/*.conf
+  host alpha beta "gamma"
+Host *.lan !secret
+Host=delta
+Host alpha
+Match host epsilon
+    HostName example.com
+CONFIG
+printf 'Host zeta\\nHost w?\\n' > "$HOME/.ssh/conf.d/extra.conf"
+_pq_ssh_config_hosts`)
+        expect(result.stdout.split('\nINSTALLED')[0].split('\n')).toEqual(['alpha', 'beta', 'gamma', 'delta', 'zeta'])
+      })
+    })
+  })
+})

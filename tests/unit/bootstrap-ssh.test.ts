@@ -1,0 +1,311 @@
+import { describe, it, expect } from 'vitest'
+import { runPqStep } from '../helpers/bootstrap'
+import { hosts, logins } from '../helpers/bootstrap-hosts'
+import { isWindows } from '../helpers/platform'
+
+describe('bootstrap.sh', () => {
+  describe('bootstrap_step_pq_ssh()', () => {
+    it('reports that everything is enabled without asking', () => {
+      const result = runPqStep('user_key; host_key; bootstrap_step_pq_ssh')
+      expect(result.stderr).toContain('already enabled')
+      expect(result.stdout).not.toContain('ASKED')
+      expect(result.calls).toEqual([])
+    })
+
+    it('changes nothing when declined, and defaults to yes', () => {
+      const result = runPqStep('confirm() { echo "ASKED: $#"; return 1; }; SUPPORTED=0; bootstrap_step_pq_ssh')
+      expect(result.stdout).toContain('ASKED: 1\n')
+      expect(result.calls).toEqual([])
+    })
+
+    it('creates both keys and reloads the server when OpenSSH is new enough', () => {
+      const result = runPqStep('bootstrap_step_pq_ssh')
+      expect(result.calls).toEqual([
+        'sudo ssh-keygen -A',
+        'sudo /usr/sbin/sshd -T',
+        'sudo systemctl reload-or-restart ssh.service',
+        expect.stringMatching(/^ssh-keygen -t mldsa44-ed25519 -f \S+\/\.ssh\/id_mldsa44_ed25519$/)
+      ])
+      expect(result.stdout).toContain('FAILED: \n')
+      expect(result.stdout).toContain('id_mldsa44_ed25519.pub to the hosts')
+    })
+
+    it('only creates a user key on a host without a server', () => {
+      const result = runPqStep('_pq_ssh_sshd() { return 1; }; bootstrap_step_pq_ssh')
+      expect(result.calls).toEqual([expect.stringContaining('ssh-keygen -t mldsa44-ed25519')])
+    })
+
+    it('upgrades from backports on Debian 13', () => {
+      const result = runPqStep('trixie; user_key; host_key; SUPPORTED=0; bootstrap_step_pq_ssh')
+      expect(result.calls).toEqual([
+        expect.stringMatching(/^sudo tee \S+\/adaptive-trixie-backports\.sources$/),
+        'sudo apt-get update',
+        'sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove -o Dpkg::Options::=--force-confold -t trixie-backports openssh-client openssh-server',
+        'sudo /usr/sbin/sshd -T',
+        'sudo systemctl reload-or-restart ssh.service'
+      ])
+      expect(result.stdout).toContain('INSTALLED: OpenSSH upgrade')
+    })
+
+    it.each([
+      ['uses enabled backports', 'Suites: trixie-backports', false],
+      ['ignores commented-out backports', '# deb http://deb.debian.org/debian trixie-backports main', true]
+    ])('%s', (_, source, adds) => {
+      const result = runPqStep(`trixie; echo '${source}' > "$ADAPTIVE_APT_DIR/sources.list.d/x.sources"; user_key; SUPPORTED=0; bootstrap_step_pq_ssh`)
+      expect(result.calls.some(call => call.includes('tee'))).toBe(adds)
+    })
+
+    it('does not add backports on other releases', () => {
+      const result = runPqStep('user_key; SUPPORTED=0; bootstrap_step_pq_ssh')
+      expect(result.calls.join('\n')).not.toContain('backports')
+    })
+
+    it('stops before creating keys when the upgrade is still too old', () => {
+      const result = runPqStep('STILL_OLD=1; SUPPORTED=0; bootstrap_step_pq_ssh')
+      expect(result.calls.join('\n')).not.toContain('ssh-keygen')
+      expect(result.stdout).toContain('FAILED: post-quantum SSH\n')
+    })
+
+    it('leaves a follow-up where OpenSSH cannot be upgraded safely', () => {
+      const result = runPqStep('host_pkg_manager() { echo pacman; }; SUPPORTED=0; bootstrap_step_pq_ssh')
+      expect(result.stdout).not.toContain('ASKED')
+      expect(result.stdout).toContain('TODO: upgrade OpenSSH')
+      expect(result.calls).toEqual([])
+    })
+
+    it('creates both the post-quantum and the RSA 4096 key', () => {
+      const result = runPqStep('host_key; bootstrap_step_pq_ssh', { rsa: false })
+      expect(result.calls).toEqual([
+        expect.stringMatching(/^ssh-keygen -t rsa -b 4096 -f \S+\/\.ssh\/id_rsa$/),
+        expect.stringMatching(/^ssh-keygen -t mldsa44-ed25519 -f \S+\/id_mldsa44_ed25519$/)
+      ])
+      expect(result.stdout).toContain('INSTALLED: RSA 4096 SSH key post-quantum SSH key')
+    })
+
+    it('offers the RSA key when only it is missing', () => {
+      const result = runPqStep('user_key; host_key; bootstrap_step_pq_ssh', { rsa: false })
+      expect(result.stdout).toContain('ASKED')
+      expect(result.calls).toEqual([expect.stringContaining('-t rsa -b 4096')])
+    })
+
+    /** Renames, removals and key generation really happen inside the temporary home. */
+    const realKeys = `
+_bootstrap_exec() {
+  recording__bootstrap_exec "$@" || return
+  case "$1" in
+    chmod|mv|rm|rmdir) "$@" ;;
+    ssh-keygen)
+      [ -z "\${KEYGEN_FAILS:-}" ] || return 1
+      echo new > "\${!#}"
+      echo 'ssh-rsa NEW comment' > "\${!#}.pub"
+      ;;
+  esac
+}
+user_key; host_key
+_ssh_key_bits() { if [ "$(cat "$1" 2> /dev/null)" = old ]; then echo 2048; else echo 4096; fi; }`
+    const smallRsaKey = `${realKeys}
+echo old | tee "$HOME/.ssh/id_rsa" "$HOME/.ssh/id_rsa-cert.pub" > "$HOME/.ssh/id_rsa.pub"`
+    const showKeys = `
+bootstrap_step_pq_ssh
+cd "$HOME/.ssh"
+for f in id_rsa id_rsa.pub id_rsa-cert.pub id_rsa_old id_rsa_old.pub id_rsa_old-cert.pub id_rsa_old2 \
+  id_ed25519 id_ed25519.pub id_ed25519_old id_ed25519_old.pub id_ecdsa id_ecdsa_old adaptive-rsa-4096; do
+  if [ -d "$f" ]; then echo "$f=DIR"; elif [ -e "$f" ]; then echo "$f=$(cat "$f")"; fi
+done`
+
+    it('archives a smaller id_rsa with its public key and certificate, then creates the RSA 4096 key', () => {
+      const result = runPqStep(`${smallRsaKey}${showKeys}`)
+      expect(result.stderr).toMatch(/id_rsa\S* → id_rsa_old/)
+      expect(result.stdout).toContain('id_rsa=new\nid_rsa.pub=ssh-rsa NEW comment\nid_rsa_old=old\nid_rsa_old.pub=old\nid_rsa_old-cert.pub=old\n')
+      expect(result.stdout).toContain('INSTALLED: RSA 4096 SSH key id_rsa archived as id_rsa_old\n')
+      expect(result.stdout).toContain("use 'ssh -i ~/.ssh/<key>_old' for hosts that only know an archived key")
+    })
+
+    it('never overwrites a key archived earlier', () => {
+      const result = runPqStep(`${smallRsaKey}; echo older > "$HOME/.ssh/id_rsa_old"${showKeys}`)
+      expect(result.stdout).toContain('id_rsa=new\nid_rsa.pub=ssh-rsa NEW comment\nid_rsa_old=older\nid_rsa_old2=old\n')
+    })
+
+    it('restores id_rsa when the new key cannot be created', () => {
+      const result = runPqStep(`${smallRsaKey}; KEYGEN_FAILS=1${showKeys}`)
+      expect(result.stdout).toContain('id_rsa=old\nid_rsa.pub=old\nid_rsa-cert.pub=old\nINSTALLED')
+      expect(result.stdout).toContain('FAILED: RSA 4096 SSH key')
+      expect(result.stdout).not.toContain('<key>_old')
+    })
+
+    it('keeps a smaller id_rsa when declined', () => {
+      const result = runPqStep(`${smallRsaKey}; confirm() { return 1; }${showKeys}`)
+      expect(result.stdout).toContain('id_rsa=old\nid_rsa.pub=old\nid_rsa-cert.pub=old\nINSTALLED')
+      expect(result.calls).toEqual([])
+    })
+
+    const curveKeys = `
+echo new > "$HOME/.ssh/id_rsa"
+echo curve | tee "$HOME/.ssh/id_ed25519" "$HOME/.ssh/id_ed25519.pub" > "$HOME/.ssh/id_ecdsa"`
+
+    it('archives the elliptic-curve keys that the post-quantum key replaces', () => {
+      const result = runPqStep(`${realKeys}${curveKeys}${showKeys}`)
+      expect(result.stdout).toContain('ASKED: Archive the SSH keys that your post-quantum key replaces?')
+      expect(result.stdout).toContain('id_rsa=new\nid_ed25519_old=curve\nid_ed25519_old.pub=curve\nid_ecdsa_old=curve\n')
+      expect(result.stdout).toContain('INSTALLED: id_ecdsa archived as id_ecdsa_old id_ed25519 archived as id_ed25519_old\n')
+    })
+
+    it('keeps the elliptic-curve keys until the post-quantum key exists', () => {
+      const result = runPqStep(`${realKeys}${curveKeys}
+rm "$HOME/.ssh/id_mldsa44_ed25519"
+_pq_ssh_create_key() { return 1; }${showKeys}`)
+      expect(result.stderr).toContain('keeping the elliptic-curve keys')
+      expect(result.stdout).toContain('id_ed25519=curve\nid_ed25519.pub=curve\nid_ecdsa=curve\n')
+    })
+
+    it('removes the RSA key staged by an earlier bootstrap', () => {
+      const result = runPqStep(`${realKeys}
+echo new > "$HOME/.ssh/id_rsa"
+mkdir "$HOME/.ssh/adaptive-rsa-4096"
+touch "$HOME/.ssh/adaptive-rsa-4096/id_rsa" "$HOME/.ssh/adaptive-rsa-4096/id_rsa.pub" "$HOME/.ssh/adaptive-rsa-4096/verified"
+chmod 400 "$HOME/.ssh/adaptive-rsa-4096/id_rsa"${showKeys}`)
+      expect(result.stdout).toContain('ASKED: Remove the staged RSA key?')
+      expect(result.stdout).toContain('id_rsa=new\nINSTALLED')
+      expect(result.stdout).toContain('FAILED: \n')
+    })
+
+    it('leaves a staging directory that holds anything else', () => {
+      const result = runPqStep(`${realKeys}
+echo new > "$HOME/.ssh/id_rsa"
+mkdir "$HOME/.ssh/adaptive-rsa-4096"
+touch "$HOME/.ssh/adaptive-rsa-4096/notes"${showKeys} 2> /dev/null`)
+      expect(result.stdout).toContain('adaptive-rsa-4096=DIR')
+      expect(result.stdout).toContain('FAILED: staged RSA key removal')
+    })
+
+    it('still creates the RSA key when the OpenSSH upgrade fails', () => {
+      const result = runPqStep('STILL_OLD=1; SUPPORTED=0; bootstrap_step_pq_ssh', { rsa: false })
+      expect(result.calls.filter(call => call.startsWith('ssh-keygen'))).toEqual([expect.stringContaining('-t rsa -b 4096')])
+      expect(result.stdout).toContain('FAILED: post-quantum SSH\n')
+    })
+
+    describe('private key permissions', () => {
+      const setup = `
+_bootstrap_exec() { [ "$1" != chmod ] || "$@"; }
+user_key; host_key
+cd "$HOME/.ssh"
+printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\\n' | tee id_rsa id_rsa_old > id_mldsa44_ed25519
+echo 'ssh-rsa AAAA' > id_rsa.pub
+echo 'Host *' > config
+printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\\n' > "$HOME/linked"
+ln -s "$HOME/linked" id_link
+chmod 600 id_* config`
+      const show = `
+for f in *; do [ -n "$(find "$f" -perm 400)" ] && echo "400: $f"; done
+[ -z "$(find "$HOME/linked" -perm 400)" ] && echo "linked target untouched"`
+
+      const protectedKeys = '400: id_mldsa44_ed25519\n400: id_rsa\n400: id_rsa_old\nlinked target untouched\n'
+
+      it('leaves modes alone on Windows, where Git Bash cannot store them', () => {
+        const result = runPqStep(`${setup}; bootstrap_step_pq_ssh`, { host: 'windows' })
+        expect(result.stderr).not.toContain('mode 400')
+        expect(result.stdout).not.toContain('private SSH key permissions')
+      })
+
+      it.skipIf(isWindows)('protects private keys and nothing else', () => {
+        const result = runPqStep(`${setup}; bootstrap_step_pq_ssh${show}`)
+        expect(result.stdout).toContain(protectedKeys)
+        expect(result.stderr).toContain('mode 400')
+      })
+
+      it.skipIf(isWindows)('also protects keys after setup makes changes', () => {
+        const result = runPqStep(`${setup}; rm -f "$ADAPTIVE_SSH_DIR"/*; bootstrap_step_pq_ssh${show}`)
+        expect(result.stdout).toContain('ASKED')
+        expect(result.stdout).toContain(protectedKeys)
+      })
+
+      it.skipIf(isWindows)('says nothing when they are already protected', () => {
+        const result = runPqStep(`${setup}; chmod 400 id_rsa id_rsa_old id_mldsa44_ed25519; bootstrap_step_pq_ssh`)
+        expect(result.stderr).not.toContain('mode 400')
+      })
+
+      it('changes no permissions when declined', () => {
+        const result = runPqStep(`${setup}; rm id_rsa; confirm() { return 1; }; bootstrap_step_pq_ssh${show}`)
+        expect(result.stdout).not.toContain('400: id_')
+      })
+    })
+
+    it('reports an unreadable key as 0 bits', () => {
+      const result = runPqStep('real__ssh_key_bits "$HOME/nope"')
+      expect(result.stdout).toMatch(/^0\n/)
+    })
+
+    it('is not yet implemented on Windows', () => {
+      const result = runPqStep('SUPPORTED=0; bootstrap_step_pq_ssh', { host: 'windows' })
+      expect(result.stderr).toContain('not yet implemented on')
+      expect(result.stderr).toContain('Windows')
+      expect(result.stdout).not.toContain('ASKED')
+      expect(result.calls).toEqual([])
+    })
+
+    it('names other systems it does not support', () => {
+      const result = runPqStep('is_linux() { return 1; }; os() { echo freebsd; }; bootstrap_step_pq_ssh')
+      expect(result.stderr).toContain('freebsd')
+      expect(result.calls).toEqual([])
+    })
+
+    const mac = `
+eval "$(sed -n '/^function _pq_ssh_sshd()/,/^}/p' "$ADAPTIVE_SHELL/utils/bootstrap.sh")"
+host_pkg_manager() { echo brew; }
+SUPPORTED=0
+pm_install() { _bootstrap_exec "$@" && SUPPORTED=1; }
+mkdir -p "$HOME/.ssh"`
+
+    it('sets up outgoing logins on macOS without touching its server', () => {
+      const result = runPqStep(`${mac}; bootstrap_step_pq_ssh`, { host: 'mac' })
+      expect(result.calls).toEqual(['brew openssh', expect.stringContaining('ssh-keygen -t mldsa44-ed25519')])
+      expect(result.stderr).toContain('accepting logins is not yet implemented on macOS')
+      expect(result.stdout).not.toContain('UseKeychain')
+    })
+
+    it('reports how to handle UseKeychain rejected by the upgraded client', () => {
+      const result = runPqStep(`${mac}
+ssh() {
+  [ "$SUPPORTED" -eq 0 ] && return 0
+  echo "/example/config: line 1: Bad configuration option: usekeychain" >&2
+  return 255
+}
+bootstrap_step_pq_ssh`, { host: 'mac' })
+      expect(result.stdout).toContain('IgnoreUnknown UseKeychain')
+      expect(result.calls).toEqual(['brew openssh'])
+    })
+
+    it('reports malformed included configuration before changing SSH', () => {
+      const result = runPqStep(`
+printf 'Include "%s"\\n' "$HOME/.ssh/extra.conf" > "$HOME/.ssh/config"
+echo 'ssh-mldsa44-ed25519 AAAA' > "$HOME/.ssh/extra.conf"
+ssh() { command ssh -F "$HOME/.ssh/config" "$@"; }
+bootstrap_step_pq_ssh`)
+      expect(result.stderr).toMatch(/extra\.conf: line 1: Bad configuration option: ssh-mldsa44-ed25519/)
+      expect(result.stdout).toContain('FAILED: SSH client configuration')
+      expect(result.stdout).not.toContain('ASKED:')
+      expect(result.calls).toEqual([])
+    })
+
+    it('does not reload a server that rejects its configuration', () => {
+      const result = runPqStep('user_key; bootstrap_step_pq_ssh', { failingCalls: ['sshd -T'] })
+      expect(result.calls.join('\n')).not.toContain('systemctl')
+      expect(result.stdout).toContain('FAILED: post-quantum SSH host key')
+    })
+
+    it('reports an sshd_config that excludes the keys', () => {
+      const result = runPqStep("user_key; SETTINGS='PubkeyAcceptedAlgorithms ssh-ed25519'; bootstrap_step_pq_ssh")
+      expect(result.calls.join('\n')).not.toContain('systemctl')
+      expect(result.stdout).toContain('TODO: allow ssh-mldsa44-ed25519 in sshd_config')
+    })
+
+    it.each([
+      ['ssh-mldsa44-ed25519', 0],
+      ['ssh-mldsa44-ed25519@openssh.com', 1],
+      ['ssh-ed25519', 1]
+    ])('detects support from the key type %s', (type, code) => {
+      const result = runPqStep(`ssh() { echo ${type}; }; real_pq_ssh_supported; echo "CODE: $?"`)
+      expect(result.stdout).toContain(`CODE: ${code}`)
+    })
+  })
+})

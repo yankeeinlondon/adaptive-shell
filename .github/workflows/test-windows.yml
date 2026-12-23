@@ -1,0 +1,39 @@
+name: Test on Windows
+# Starting a process is slow in Git Bash and these tests start thousands, so
+# they are shared between several machines.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Git Bash (${{ matrix.shard }}/4)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      YQ_VERSION: v4.55.1
+      YQ_SHA256: a9d709afb70d6ac5dc1a4e710560158c856b62041ca2759aa7fdb2b1f8929878
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+          package-manager-cache: false
+      - name: Install yq
+        shell: bash
+        run: |
+          mkdir -p "$HOME/bin"
+          curl -fsSL --retry 3 -o "$HOME/bin/yq.exe" "https://github.com/mikefarah/yq/releases/download/$YQ_VERSION/yq_windows_amd64.exe"
+          echo "$YQ_SHA256 *$HOME/bin/yq.exe" | sha256sum -c -
+          cygpath -w "$HOME/bin" >> "$GITHUB_PATH"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test --shard=${{ matrix.shard }}/4
