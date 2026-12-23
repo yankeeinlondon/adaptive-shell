@@ -1317,9 +1317,18 @@ ${runJavaScriptStep}`
         expect(result.calls).toEqual(['npm install -g n', n24])
         expect(plain).toContain('Installed: Node.js 24')
         expect(plain).not.toContain('Failed:')
-        expect(plain).toMatch(/To do: put \S+\/bin before \S+ in PATH to use Node\.js 24/)
+        expect(plain).toMatch(/    TODO:\n\n    - put \S+\/bin before \S+ in PATH to use Node\.js 24\n/)
         expect(plain).toContain('comes before')
         expect(result.code).toBe(0)
+      })
+
+      it('lists each follow-up on its own line with its paths in reverse video', () => {
+        const result = runBootstrap({ commands: installed, script: `${oldNode}\n${prefixNode}\n${runJavaScriptStep}` })
+        expect(result.stderr).toMatch(/\n    \S*TODO:\S*\n\S*\n    - put \x1b\[7m\/\S+\/bin\x1b\[27m \x1b\[3mbefore\x1b\[23m /)
+        expect(result.stderr).toContain('to use \x1b[1mNode.js 24\x1b[0m')
+
+        const paths = runBootstrap({ script: `_bootstrap_highlight_paths 'add ~/.ssh/id_rsa.pub to gh, see /etc/ssh/a*, then (/etc/ssh) or a/b.'` })
+        expect(paths.stdout).toBe('add {{REVERSE}}~/.ssh/id_rsa.pub{{NO_REVERSE}} to gh, see {{REVERSE}}/etc/ssh/a*{{NO_REVERSE}}, then (/etc/ssh) or a/b.')
       })
 
       it('does not reinstall a Node.js 24 that an older node hides', () => {
@@ -1328,7 +1337,7 @@ ${runJavaScriptStep}`
         expect(result.calls).toEqual([])
         expect(result.stdout).toBe('')
         expect(plain).not.toContain('Installed:')
-        expect(plain).toMatch(/To do: put \S+\/bin before \S+ in PATH to use Node\.js 24/)
+        expect(plain).toMatch(/    TODO:\n\n    - put \S+\/bin before \S+ in PATH to use Node\.js 24\n/)
         expect(result.code).toBe(0)
       })
 
@@ -3058,32 +3067,112 @@ cmp "$HOME/original" "$HOME/.ssh/config" && grep -q adaptive-rsa-4096 "$HOME/.ss
       })
     })
 
+    describe('Proxmox cluster authorized_keys', () => {
+      const node = `
+_bootstrap_exec() { recording__bootstrap_exec "$@" || return; [ "$1" != tee ] || "$@"; }
+export ADAPTIVE_PVE_DIR="$HOME/pve"
+mkdir -p "$HOME/.ssh" "$ADAPTIVE_PVE_DIR/priv"
+CLUSTER="$ADAPTIVE_PVE_DIR/priv/authorized_keys"
+printf 'ssh-rsa OTHER root@frank\\nssh-rsa NEW root@monster' > "$CLUSTER"
+ln -s "$CLUSTER" "$HOME/.ssh/authorized_keys"
+echo 'ssh-rsa NEW root@renamed' > "$HOME/.ssh/id_rsa.pub"
+echo 'ssh-mldsa44-ed25519 PQ root@monster' > "$HOME/.ssh/id_mldsa44_ed25519.pub"; : > "$HOME/.ssh/id_mldsa44_ed25519"`
+
+      it('appends the keys the shared file lacks and leaves the rest alone', () => {
+        const result = runPqStep(`${node}\nbootstrap_pq_ssh_proxmox\necho "== keys"; cat "$CLUSTER"`)
+        expect(result.stdout).toMatch(/ASKED: Add this node's new keys to \S+\/pve\/priv\/authorized_keys\?/)
+        // the RSA key is already there under another comment
+        expect(result.stderr).toContain("lacks this node's id_mldsa44_ed25519.pub")
+        expect(result.stdout).toContain('== keys\nssh-rsa OTHER root@frank\nssh-rsa NEW root@monster\nssh-mldsa44-ed25519 PQ root@monster\nINSTALLED: Proxmox cluster authorized_keys\n')
+        expect(result.calls).toEqual([expect.stringMatching(/^tee -a \S+\/pve\/priv\/authorized_keys$/)])
+      })
+
+      it('also registers a replaced RSA 4096 key', () => {
+        const result = runPqStep(`${node}\necho 'ssh-rsa NEWER root@monster' > "$HOME/.ssh/id_rsa.pub"\nbootstrap_pq_ssh_proxmox\ncat "$CLUSTER"`)
+        expect(result.stdout).toContain('ssh-rsa NEW root@monster\nssh-mldsa44-ed25519 PQ root@monster\nssh-rsa NEWER root@monster\n')
+      })
+
+      it('asks nothing once the keys are listed', () => {
+        const result = runPqStep(`${node}\nbootstrap_pq_ssh_proxmox > /dev/null 2>&1\necho "-- second run"\nbootstrap_pq_ssh_proxmox`)
+        expect(result.stdout.split('-- second run')[1]).not.toContain('ASKED')
+      })
+
+      it.each([
+        ['a small RSA key', 'BITS=2048', 'ssh-rsa NEWER'],
+        ['a post-quantum key this OpenSSH cannot use', 'SUPPORTED=0', 'mldsa']
+      ])('does not register %s', (_, setup, absent) => {
+        const result = runPqStep(`${node}\necho 'ssh-rsa NEWER root@monster' > "$HOME/.ssh/id_rsa.pub"\n${setup}\nbootstrap_pq_ssh_proxmox\ncat "$CLUSTER"`)
+        expect(result.stdout.split('ASKED')[1]).not.toContain(absent)
+      })
+
+      it('leaves a follow-up when declined', () => {
+        const result = runPqStep(`${node}\nconfirm() { return 1; }\nbootstrap_pq_ssh_proxmox`)
+        expect(result.calls).toEqual([])
+        expect(result.stdout).toMatch(/TODO: add this node's id_mldsa44_ed25519\.pub to \S+authorized_keys/)
+      })
+
+      it('reports a cluster file that cannot be written', () => {
+        const result = runPqStep(`${node}\n_bootstrap_exec() { return 1; }\nbootstrap_pq_ssh_proxmox`)
+        expect(result.stderr).toContain('without quorum is read-only')
+        expect(result.stdout).toContain('FAILED: Proxmox cluster authorized_keys')
+      })
+
+      it('does nothing where authorized_keys is not the cluster file', () => {
+        const result = runPqStep(`${node}\nrm "$HOME/.ssh/authorized_keys"; cp "$CLUSTER" "$HOME/.ssh/authorized_keys"\nbootstrap_pq_ssh_proxmox`)
+        expect(result.stdout).not.toContain('ASKED')
+      })
+
+      it('runs before the authorized_keys report in step 10', () => {
+        const result = runPqStep(`${node}\n: > "$HOME/.ssh/id_rsa"; host_key; bootstrap_step_pq_ssh`)
+        const plain = result.stderr.replace(/\x1b\[[0-9;]*m/g, '')
+        expect(plain).toContain('added id_mldsa44_ed25519.pub')
+        expect(plain).not.toContain('root@monster')
+      })
+    })
+
     describe('authorized_keys', () => {
+      // RSA public keys of 4096 and 3072 bits encode to 716 and 544 characters
+      const rsa4096 = 'A'.repeat(716)
+      const rsa3072 = 'B'.repeat(544)
       const keys = `
 mkdir -p "$HOME/.ssh"
 cat > "$HOME/.ssh/authorized_keys" <<'KEYS'
 # ssh-rsa AAAA a comment
-ssh-rsa AAAA root@frank
+ssh-rsa ${rsa4096} root@frank
 
 ssh-ed25519 BBBB ken@shazam
-ssh-rsa CCCC ken@shazam
-ssh-rsa CCCD ken@shazam
+ssh-rsa ${rsa4096} ken@shazam
+ssh-rsa ${rsa4096} ken@shazam
+no-pty ssh-rsa ${rsa4096} root@tower
+ssh-rsa ${rsa3072} ken@imac
+ssh-rsa ${rsa4096} ken@imac
 ssh-mldsa44-ed25519 DDDD ken@laptop
 ssh-ed25519 EEEE ken@laptop
 command="ssh-rsa x",no-pty ecdsa-sha2-nistp256 FFFF deploy key
 ssh-ed25519 GGGG
 KEYS`
 
-      it('reports the logins that have no post-quantum key', () => {
+      it('separates logins on the RSA 4096 fallback from those with anything weaker', () => {
         const result = runPqStep(`${keys}\nbootstrap_pq_ssh_authorized_keys`)
         const plain = result.stderr.replace(/\x1b\[[0-9;]*m/g, '')
-        expect(plain).toContain(`        • root@frank (ssh-rsa)
-        • ken@shazam (ssh-ed25519, ssh-rsa)
+        expect(plain).toContain(`neither a post-quantum key nor the RSA 4096 fallback:
+        • ken@shazam (ssh-ed25519, RSA 4096)
+        • ken@imac (RSA under 4096 bits, RSA 4096)
         • deploy key (ecdsa-sha2-nistp256)
-        • unnamed key on line 10 (ssh-ed25519)
+        • unnamed key on line 13 (ssh-ed25519)
+`)
+        expect(plain).toContain(`use the RSA 4096 fallback, without a post-quantum key:
+        • root@frank
+        • root@tower
 `)
         expect(plain).not.toContain('ken@laptop')
-        expect(result.stdout).toContain('TODO: move 4 login(s) in ~/.ssh/authorized_keys to post-quantum keys')
+        expect(result.stdout).toContain('TODO: move 4 login(s) in ~/.ssh/authorized_keys to post-quantum or RSA 4096 keys')
+      })
+
+      it('leaves no follow-up when every login has at least the fallback', () => {
+        const result = runPqStep(`mkdir -p "$HOME/.ssh"; echo 'ssh-rsa ${rsa4096} root@frank' > "$HOME/.ssh/authorized_keys"; bootstrap_pq_ssh_authorized_keys`)
+        expect(result.stderr).toContain('use the RSA 4096 fallback')
+        expect(result.stdout).toContain('TODO: \n')
       })
 
       it('says nothing when every login has a post-quantum key or the file is missing', () => {

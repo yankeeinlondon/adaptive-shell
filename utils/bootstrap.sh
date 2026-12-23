@@ -903,7 +903,7 @@ function _bootstrap_report_shadowed_node() {
     [ -n "${old_dir}" ] || old_dir="the older node"
     logc "    - {{BOLD}}Node.js 24{{RESET}} is installed in ${prefix_bin}"
     logc "    - {{YELLOW}}WARN:{{RESET}} the older {{BOLD}}node{{RESET}} $(node --version 2> /dev/null) in ${old_dir} comes before ${prefix_bin} in PATH"
-    BOOTSTRAP_TODO+=("put ${prefix_bin} before ${old_dir} in PATH to use Node.js 24")
+    BOOTSTRAP_TODO+=("put ${prefix_bin} {{ITALIC}}before{{NO_ITALIC}} ${old_dir} in PATH to use {{BOLD}}Node.js 24{{RESET}}")
 }
 
 # install_bun_for_host
@@ -2793,6 +2793,27 @@ function _bootstrap_join() {
     printf '%s' "${joined}"
 }
 
+# _bootstrap_highlight_paths <text>
+#
+# Prints the text with each absolute or home-relative path in reverse video,
+# like inline code, so paths stand out in a follow-up. Punctuation after a
+# path is left plain.
+function _bootstrap_highlight_paths() {
+    local word tail out=""
+    set -f
+    for word in ${1}; do
+        case "${word}" in
+            /?* | "~/"?*)
+                tail="${word##*[!.,;:\)]}"
+                word="{{REVERSE}}${word%"${tail}"}{{NO_REVERSE}}${tail}"
+                ;;
+        esac
+        out="${out:+${out} }${word}"
+    done
+    set +f
+    printf '%s' "${out}"
+}
+
 # _bootstrap_list <item> [<item> ...]
 #
 # Logs each item as an indented bullet.
@@ -3856,11 +3877,83 @@ function bootstrap_pq_ssh_hosts() {
     fi
 }
 
+# _pq_ssh_cluster_keys
+#
+# Prints the authorized_keys file that a Proxmox cluster shares between its
+# nodes, when this host is a node whose own authorized_keys is that file.
+# Fails on every other host.
+function _pq_ssh_cluster_keys() {
+    local -r file="${ADAPTIVE_PVE_DIR:-/etc/pve}/priv/authorized_keys"
+    [ -f "${file}" ] && [ "${HOME}/.ssh/authorized_keys" -ef "${file}" ] || return 1
+    printf '%s\n' "${file}"
+}
+
+# _pq_ssh_key_listed <public key line> <authorized_keys file>
+#
+# Returns true when the file already holds the key, under any comment.
+function _pq_ssh_key_listed() {
+    local kind blob
+    read -r kind blob _ <<< "${1}"
+    [ -n "${blob}" ] && grep -qF -- "${kind} ${blob}" "${2}"
+}
+
+# bootstrap_pq_ssh_proxmox
+#
+# On a Proxmox node, offers to add this node's post-quantum and RSA 4096
+# public keys to the cluster's shared authorized_keys, so every node accepts
+# them. Keys are only ever appended: Proxmox registers each node's `id_rsa`
+# there itself and uses it between nodes, so no existing entry is touched.
+function bootstrap_pq_ssh_proxmox() {
+    local file key line payload=""
+    file="$(_pq_ssh_cluster_keys)" || return 0
+
+    local -a missing=() names=()
+    for key in "${HOME}/.ssh/id_mldsa44_ed25519" "${HOME}/.ssh/id_rsa"; do
+        [ -r "${key}" ] && [ -r "${key}.pub" ] || continue
+        if [ "${key##*/}" = id_rsa ]; then
+            [ "$(_ssh_key_bits "${key}")" -ge 4096 ] || continue
+        else
+            pq_ssh_supported || continue
+        fi
+        IFS= read -r line < "${key}.pub" || [ -n "${line}" ] || continue
+        _pq_ssh_key_listed "${line}" "${file}" && continue
+        missing+=("${line}")
+        names+=("${key##*/}.pub")
+    done
+    [ "${#missing[@]}" -gt 0 ] || return 0
+
+    logc "    - this is a {{BOLD}}Proxmox{{RESET}} node, and the authorized_keys its cluster shares lacks this node's $(_bootstrap_join "${names[@]}")"
+    logc "    - {{DIM}}every node reads that file; keys are only added, and the RSA keys Proxmox uses between nodes stay as they are{{RESET}}"
+    if ! confirm "Add this node's new keys to ${file}?"; then
+        BOOTSTRAP_TODO+=("add this node's $(_bootstrap_join "${names[@]}") to ${file}")
+        return 0
+    fi
+
+    # A file without a final newline would run the first key into its last line
+    if [ -s "${file}" ] && [ -n "$(tail -c 1 "${file}")" ]; then
+        payload=$'\n'
+    fi
+    for line in "${missing[@]}"; do
+        payload="${payload}${line}"$'\n'
+    done
+    printf '%s' "${payload}" | _bootstrap_exec tee -a "${file}" > /dev/null
+    for line in "${missing[@]}"; do
+        if ! _pq_ssh_key_listed "${line}" "${file}"; then
+            logc "    - {{YELLOW}}WARN:{{RESET}} could not write to {{BOLD}}${file}{{RESET}}. A cluster without quorum is read-only"
+            BOOTSTRAP_FAILED+=("Proxmox cluster authorized_keys")
+            return 1
+        fi
+    done
+    logc "    - added $(_bootstrap_join "${names[@]}") to {{BOLD}}${file}{{RESET}}"
+    BOOTSTRAP_INSTALLED+=("Proxmox cluster authorized_keys")
+}
+
 # _pq_ssh_classic_authorized_keys [file]
 #
-# Prints `owner<TAB>key types` for each owner in authorized_keys whose keys are
-# all older types. Keys are grouped by their comment, so an owner who also has
-# a post-quantum key under the same comment is not listed.
+# Prints `owner<TAB>keys<TAB>kind` for each owner in authorized_keys without a
+# post-quantum key. Keys are grouped by their comment. The kind is `fallback`
+# when every key is RSA with at least 4096 bits, else `weak`. An RSA key's
+# size is read from the length of its encoded form.
 function _pq_ssh_classic_authorized_keys() {
     local -r file="${1:-${HOME}/.ssh/authorized_keys}"
     [ -r "${file}" ] || return 0
@@ -3876,32 +3969,48 @@ function _pq_ssh_classic_authorized_keys() {
             for (j = i + 2; j <= NF; j++) owner = owner (owner == "" ? "" : " ") $j
             if (owner == "") owner = "unnamed key on line " NR
             if (type ~ /mldsa/) { pq[owner] = 1; next }
+            if (type == "ssh-rsa") {
+                # An RSA 4096 public key is 535 bytes, or 716 characters, and a 3072-bit one is 544
+                if (length($(i + 1)) >= 700) type = "RSA 4096"
+                else { type = "RSA under 4096 bits"; weak[owner] = 1 }
+            } else weak[owner] = 1
             if (!(owner in types)) { order[++n] = owner; types[owner] = type }
             else if (index(", " types[owner] ", ", ", " type ", ") == 0) types[owner] = types[owner] ", " type
         }
         END {
             for (k = 1; k <= n; k++)
-                if (!(order[k] in pq)) printf "%s\t%s\n", order[k], types[order[k]]
+                if (!(order[k] in pq))
+                    printf "%s\t%s\t%s\n", order[k], types[order[k]], (order[k] in weak) ? "weak" : "fallback"
         }
     ' "${file}"
 }
 
 # bootstrap_pq_ssh_authorized_keys
 #
-# Reports the owners in ~/.ssh/authorized_keys that can still log in to this
-# host without a post-quantum key.
+# Reports the owners in ~/.ssh/authorized_keys that reach this host without a
+# post-quantum key. Those with only an RSA 4096 key use the accepted fallback
+# and are listed apart from those with anything weaker, which get a follow-up.
 function bootstrap_pq_ssh_authorized_keys() {
-    local owner types
-    local -a lines=()
-    while IFS=$'\t' read -r owner types; do
+    local owner types kind
+    local -a fallback=() weak=()
+    while IFS=$'\t' read -r owner types kind; do
         [ -n "${owner}" ] || continue
-        lines+=("{{BOLD}}${owner}{{RESET}} {{DIM}}(${types}){{RESET}}")
+        if [ "${kind}" = fallback ]; then
+            fallback+=("{{BOLD}}${owner}{{RESET}}")
+        else
+            weak+=("{{BOLD}}${owner}{{RESET}} {{DIM}}(${types}){{RESET}}")
+        fi
     done <<< "$(_pq_ssh_classic_authorized_keys)"
-    [ "${#lines[@]}" -gt 0 ] || return 0
 
-    logc "    - these logins in ~/.ssh/authorized_keys reach this host without a post-quantum key:"
-    _bootstrap_list "${lines[@]}"
-    BOOTSTRAP_TODO+=("move ${#lines[@]} login(s) in ~/.ssh/authorized_keys to post-quantum keys")
+    if [ "${#weak[@]}" -gt 0 ]; then
+        logc "    - {{YELLOW}}WARN:{{RESET}} these logins in ~/.ssh/authorized_keys have neither a post-quantum key nor the RSA 4096 fallback:"
+        _bootstrap_list "${weak[@]}"
+        BOOTSTRAP_TODO+=("move ${#weak[@]} login(s) in ~/.ssh/authorized_keys to post-quantum or RSA 4096 keys")
+    fi
+    if [ "${#fallback[@]}" -gt 0 ]; then
+        logc "    - these logins in ~/.ssh/authorized_keys use the RSA 4096 fallback, without a post-quantum key:"
+        _bootstrap_list "${fallback[@]}"
+    fi
 }
 
 # bootstrap_step_pq_ssh
@@ -3918,6 +4027,7 @@ function bootstrap_step_pq_ssh() {
     if is_linux || is_mac; then
         bootstrap_pq_ssh_config || rc=1
         bootstrap_pq_ssh_hosts || rc=1
+        bootstrap_pq_ssh_proxmox || rc=1
         bootstrap_pq_ssh_authorized_keys
     fi
     return "${rc}"
@@ -4108,7 +4218,11 @@ function adaptive_bootstrap_run() {
         fi
     fi
     if [ "${#BOOTSTRAP_TODO[@]}" -gt 0 ]; then
-        logc "{{YELLOW}}To do:{{RESET}} $(_bootstrap_join "${BOOTSTRAP_TODO[@]}")"
+        local item
+        logc "    {{BOLD}}{{YELLOW}}TODO:{{RESET}}\n"
+        for item in "${BOOTSTRAP_TODO[@]}"; do
+            logc "    - $(_bootstrap_highlight_paths "${item}")"
+        done
     fi
     [ "${#BOOTSTRAP_FAILED[@]}" -eq 0 ]
 }
