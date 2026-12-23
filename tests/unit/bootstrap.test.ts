@@ -1943,7 +1943,7 @@ zsh_path() { echo /usr/bin/zsh; }
 printf '/bin/sh\\n/bin/bash\\n' > "$HOME/shells"
 ADAPTIVE_ETC_SHELLS="$HOME/shells" switch_to_zsh
 echo "INSTALLED: \${BOOTSTRAP_INSTALLED[*]}"
-grep -c 'adaptive-shell' "$HOME/.zshrc"`,
+grep -cE '^# (>>>|<<<) adaptive-shell' "$HOME/.zshrc"`,
           commands: ['apt-get', 'sudo', 'chsh'],
           env: { USER: 'dev' }
         })
@@ -2054,7 +2054,7 @@ PATH="$HOME/bin:$PATH" ADAPTIVE_ETC_SHELLS="$HOME/shells" zsh_path | sed "s|$HOM
         expect(result.stdout.trim()).toBe('~/bin/zsh')
       })
 
-      it('uses /bin/zsh on macOS', () => {
+      it.skipIf(!existsSync('/bin/zsh'))('uses /bin/zsh on macOS', () => {
         const result = runBootstrap({ script: 'zsh_path', host: 'mac' })
 
         expect(result.stdout.trim()).toBe('/bin/zsh')
