@@ -21,5 +21,9 @@ jobs:
     with:
         transpile: false
         nodeVersion: '["22.x"]'
-        # Windows runs natively under Git Bash
-        choco_install: yq
+        # Windows runs in test-windows.yml
+        os: '["ubuntu-latest", "macos-latest"]'
+
+  windows:
+    name: windows
+    uses: ./.github/workflows/test-windows.yml

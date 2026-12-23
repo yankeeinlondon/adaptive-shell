@@ -49,7 +49,7 @@ Managed Neovim and Tree-sitter releases live under `~/.local/share/adaptive/`. `
 
 Every `confirm` prompt defaults to Yes. Do not pass `n` as the default.
 
-The Bash child reports installs, failures, and follow-ups under `Installed`, `Failed`, and `TODO`. `TODO` is a list indented four spaces like the status bullets, with one follow-up per line and its paths in reverse video, like inline code; an item may carry `{{TAG}}` markers for further emphasis. Indent status bullets under numbered sections by four spaces. Route host-changing installer commands through `_bootstrap_exec` so [bootstrap tests](tests/unit/bootstrap.test.ts) can record calls and mock failures.
+The Bash child reports installs, failures, and follow-ups under `Installed`, `Failed`, and `TODO`. `TODO` is a list indented four spaces like the status bullets, with one follow-up per line and its paths in reverse video, like inline code; an item may carry `{{TAG}}` markers for further emphasis. Indent status bullets under numbered sections by four spaces. Route host-changing installer commands through `_bootstrap_exec` so [bootstrap tests](tests/helpers/bootstrap.ts) can record calls and mock failures.
 
 ## Static Analysis
 
@@ -196,7 +196,7 @@ pnpm test                  # Run all tests
 pnpm test:watch            # Run in watch mode
 pnpm test:coverage         # Generate coverage report
 pnpm test tests/unit/text.test.ts       # Run a specific test file
-pnpm test tests/unit/bootstrap.test.ts  # Run bootstrap tests
+pnpm test tests/unit/bootstrap          # Run all bootstrap tests
 ```
 
 #### Visual demos
@@ -262,7 +262,7 @@ See `tests/CUSTOM_MATCHERS.md` and `tests/README.md` for comprehensive testing g
 
 #### Mocking external commands
 
-For tests of `utils/install.sh`, source [tests/helpers/install-mocks.sh](tests/helpers/install-mocks.sh) after the installer to override its package managers. For bootstrap tests, use the temporary home and `_bootstrap_exec` recorder in [tests/unit/bootstrap.test.ts](tests/unit/bootstrap.test.ts).
+For tests of `utils/install.sh`, source [tests/helpers/install-mocks.sh](tests/helpers/install-mocks.sh) after the installer to override its package managers. For bootstrap tests, use the temporary home and `_bootstrap_exec` recorder in [tests/helpers/bootstrap.ts](tests/helpers/bootstrap.ts). Keep test files small, since each file runs its tests one at a time and Git Bash starts processes slowly.
 
 ```bash
 source ./utils/install.sh
