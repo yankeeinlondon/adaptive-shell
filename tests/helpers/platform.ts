@@ -1,3 +1,6 @@
+import { homedir } from 'os'
+import { delimiter } from 'path'
+
 /**
  * Platform detection utilities for test skipping
  *
@@ -50,3 +53,10 @@ export const isMacOS = process.platform === 'darwin'
  * Detect if running on native Linux (not WSL)
  */
 export const isLinux = process.platform === 'linux' && !isWSL
+
+/**
+ * PATH with ~/.local/bin first, for user-installed tools such as yq
+ */
+export function pathWithLocalBin(): string {
+  return [`${process.env.HOME ?? homedir()}/.local/bin`, process.env.PATH].join(delimiter)
+}

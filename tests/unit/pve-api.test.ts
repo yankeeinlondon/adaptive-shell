@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { runInShell, sourceScript } from "../helpers"
+import { isShellAvailable, runInShell, sourceScript } from "../helpers"
+
+const shells = (['bash', 'zsh'] as const).filter(shell => isShellAvailable(shell))
 
 const guest = { name: 'my-container', node: 'pve02', vmid: 101, type: 'lxc', status: 'running' }
 const guestLookupEnvironment = {
@@ -40,7 +42,7 @@ const guestLookupSetup = `
 
 describe('Proxmox VE utilities - API Functions', () => {
     describe('whereami()', () => {
-        it.each(['bash', 'zsh'] as const)('locates a short LXC hostname via the fallback API in %s', shell => {
+        it.each(shells)('locates a short LXC hostname via the fallback API in %s', shell => {
             const result = runInShell(shell, `${guestLookupSetup}
                 whereami --quiet && whereami --json && printf 'shell still running\\n'
             `, { env: guestLookupEnvironment })
@@ -67,7 +69,7 @@ describe('Proxmox VE utilities - API Functions', () => {
     })
 
     describe('is_pve_lxc()', () => {
-        it.each(['bash', 'zsh'] as const)('checks the configured MAC for a running LXC in %s', shell => {
+        it.each(shells)('checks the configured MAC for a running LXC in %s', shell => {
             const result = runInShell(shell, `${guestLookupSetup}\nis_pve_lxc`, { env: guestLookupEnvironment })
 
             expect(result).toMatchObject({ code: 0, stdout: '', stderr: '' })
@@ -91,7 +93,7 @@ describe('Proxmox VE utilities - API Functions', () => {
             systemd-detect-virt() { return 1; }
         `
 
-        it.each(['bash', 'zsh'] as const)('matches a running QEMU guest and its NIC MAC in %s', shell => {
+        it.each(shells)('matches a running QEMU guest and its NIC MAC in %s', shell => {
             const result = runInShell(shell, `${vmSetup}\nis_pve_vm`, { env: guestLookupEnvironment })
 
             expect(result).toMatchObject({ code: 0, stdout: '', stderr: '' })

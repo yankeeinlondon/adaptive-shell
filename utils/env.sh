@@ -91,6 +91,39 @@ function adaptive_ssh_shim_dir() {
     printf '%s\n' "$(adaptive_editor_install_dir)/ssh/bin"
 }
 
+# archived_ssh_keys
+#
+# Prints the private RSA and elliptic-curve keys in ~/.ssh that the bootstrap
+# archived as `<key>_old`, `<key>_old2` and so on. Works in Bash and zsh.
+function archived_ssh_keys() {
+    [ -z "${ZSH_VERSION:-}" ] || setopt local_options null_glob
+    local key
+    for key in "${HOME}/.ssh/id_rsa_old"* "${HOME}/.ssh/id_ed25519_old"* "${HOME}/.ssh/id_ecdsa_old"*; do
+        [ -f "${key}" ] || continue
+        # Leaves out public keys and certificates
+        case "${key##*_old}" in
+            *[!0-9]*) continue ;;
+        esac
+        printf '%s\n' "${key}"
+    done
+}
+
+# warn_archived_ssh_keys
+#
+# Warns on stderr while archived SSH keys are still in ~/.ssh, since hosts that
+# accept them can still be logged in to with them. Says nothing in a
+# non-interactive shell, where output can break tools like scp.
+function warn_archived_ssh_keys() {
+    [[ "$-" == *i* ]] || return 0
+    local key names=""
+    while IFS= read -r key; do
+        [ -z "${key}" ] || names="${names:+${names}, }${key##*/}"
+    done <<< "$(archived_ssh_keys)"
+    [ -n "${names}" ] || return 0
+    logc "- {{YELLOW}}WARN:{{RESET}} archived SSH keys are still in {{BOLD}}~/.ssh{{RESET}}: ${names}"
+    logc "  {{DIM}}run {{RESET}}{{BOLD}}adaptive_bootstrap{{RESET}}{{DIM}} to check that your hosts accept the new keys, then delete the archived ones{{RESET}}"
+}
+
 # use_adaptive_editor_paths
 #
 # Gives Adaptive's managed editor tools and the post-quantum OpenSSH links

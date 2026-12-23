@@ -1,3 +1,4 @@
+import { pathWithLocalBin } from './platform'
 import { isString, contains,  createFnWithProps, ensureLeading, startsWith, stripTrailing } from 'inferred-types';
 import type { EmptyObject } from "inferred-types/types"
 import { IOType, spawnSync, SpawnSyncOptions, SpawnSyncReturns } from 'node:child_process';
@@ -27,7 +28,7 @@ export function toSpawnOption<T extends TestOptions>(opt: T): ToSpawnOptions<T> 
             ROOT: cwd(),
             ADAPTIVE_SHELL: cwd(),
             // Ensure ~/.local/bin is in PATH for user-installed tools (e.g., yq on WSL)
-            PATH: `${process.env.HOME}/.local/bin:${process.env.PATH}`,
+            PATH: pathWithLocalBin(),
             ...opt.env,
             // PWD must come last and match the spawn cwd: opt.env defaults to
             // process.env, whose inherited PWD may contain symlinked path

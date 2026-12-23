@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { mkdirSync, rmSync, existsSync, writeFileSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { execSync } from 'child_process'
-import { runInShell } from "../../helpers"
+import { isCommandAvailable, runInShell } from "../../helpers"
 
 /** Project root for absolute path references */
 const PROJECT_ROOT = process.cwd()
@@ -127,7 +127,8 @@ describe("install_js_linter_config()", () => {
     })
   })
 
-  describe('Config installation with auto-detection', () => {
+  // Reads and edits package.json with jq, and would try to install it
+  describe.skipIf(!isCommandAvailable('jq'))('Config installation with auto-detection', () => {
     it('should detect and install eslint config when eslint is in devDependencies', () => {
       const eslintDir = join(testDir, 'install-eslint-auto')
       mkdirSync(eslintDir, { recursive: true })
@@ -405,7 +406,7 @@ describe("install_js_linter_config()", () => {
   })
 
   describe('Edge cases', () => {
-    it('should handle multiple linters but copy only the detected one', () => {
+    it.skipIf(!isCommandAvailable('jq'))('should handle multiple linters but copy only the detected one', () => {
       const multiDir = join(testDir, 'edge-multi-linters')
       mkdirSync(multiDir, { recursive: true })
       writeFileSync(join(multiDir, 'package.json'), JSON.stringify({

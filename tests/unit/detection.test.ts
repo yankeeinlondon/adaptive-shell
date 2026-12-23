@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, existsSync, writeFileSync, readFileSync
 import { delimiter, join } from 'path'
 import { tmpdir } from 'os'
 import { execSync } from 'child_process'
-import { sourceScript, bashExitCode, runInShell, runInBothShells, isShellAvailable } from "../helpers"
+import { sourceScript, bashExitCode, runInShell, runInBothShells, isCommandAvailable, isShellAvailable } from "../helpers"
 
 /** Project root for absolute path references */
 const PROJECT_ROOT = process.cwd()
@@ -1264,6 +1264,8 @@ describe('detection utilities', () => {
 
   describe('inject_package_json_script()', () => {
     let injectTestDir: string
+    // The function edits package.json with jq and declines without it
+    const itWithJq = it.skipIf(!isCommandAvailable('jq'))
 
     beforeEach(() => {
       // Create a fresh directory for each test
@@ -1277,7 +1279,7 @@ describe('detection utilities', () => {
       }
     })
 
-    it('should add script to existing scripts section', () => {
+    itWithJq('should add script to existing scripts section', () => {
       writeFileSync(join(injectTestDir, 'package.json'), JSON.stringify({
         name: "test-project",
         scripts: {
@@ -1294,7 +1296,7 @@ describe('detection utilities', () => {
       expect(pkg.scripts.test).toBe('vitest') // Original script preserved
     })
 
-    it('should update existing script with new value', () => {
+    itWithJq('should update existing script with new value', () => {
       writeFileSync(join(injectTestDir, 'package.json'), JSON.stringify({
         name: "test-project",
         scripts: {
@@ -1309,7 +1311,7 @@ describe('detection utilities', () => {
       expect(pkg.scripts.test).toBe('new-value')
     })
 
-    it('should create scripts section if it does not exist', () => {
+    itWithJq('should create scripts section if it does not exist', () => {
       writeFileSync(join(injectTestDir, 'package.json'), JSON.stringify({
         name: "test-project",
         dependencies: {}
@@ -1323,7 +1325,7 @@ describe('detection utilities', () => {
       expect(pkg.scripts.test).toBe('vitest')
     })
 
-    it('should handle scripts with complex paths', () => {
+    itWithJq('should handle scripts with complex paths', () => {
       writeFileSync(join(injectTestDir, 'package.json'), JSON.stringify({
         name: "test-project"
       }, null, 2))
@@ -1336,7 +1338,7 @@ describe('detection utilities', () => {
       expect(pkg.scripts.custom).toBe('node ./scripts/custom.js --arg')
     })
 
-    it('should handle scripts with special characters in name', () => {
+    itWithJq('should handle scripts with special characters in name', () => {
       writeFileSync(join(injectTestDir, 'package.json'), JSON.stringify({
         name: "test-project"
       }, null, 2))
@@ -1349,7 +1351,7 @@ describe('detection utilities', () => {
       expect(pkg.scripts['test:watch']).toBe('vitest --watch')
     })
 
-    it('should work from subdirectory when repo has package.json', () => {
+    itWithJq('should work from subdirectory when repo has package.json', () => {
       initGitRepo(injectTestDir)
       writeFileSync(join(injectTestDir, 'package.json'), JSON.stringify({
         name: "test-project"
@@ -1378,7 +1380,7 @@ describe('detection utilities', () => {
       }
     })
 
-    it('should preserve existing package.json structure', () => {
+    itWithJq('should preserve existing package.json structure', () => {
       writeFileSync(join(injectTestDir, 'package.json'), JSON.stringify({
         name: "test-project",
         version: "1.0.0",

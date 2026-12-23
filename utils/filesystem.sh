@@ -189,6 +189,13 @@ function join() {
     printf '%s/%s' "$a" "$b"
 }
 
+# _is_absolute_path <path>
+#
+# Returns true for /path, \\path and Windows drive paths like D:\path.
+function _is_absolute_path() {
+    [[ "$1" == /* || "$1" == \\* || "$1" == [A-Za-z]:[\\/]* ]]
+}
+
 # absolute_path <path>
 #
 # Ensures that the path passed in is an absolute path.
@@ -205,7 +212,7 @@ function absolute_path() {
     source "${UTILS}/logging.sh"
 
     # If already absolute, validate and return
-    if [[ "$target_path" == /* ]] || [[ "$target_path" == \\* ]]; then
+    if _is_absolute_path "$target_path"; then
         if [[ -e "$target_path" ]]; then
             printf '%s' "$target_path"
             return 0
@@ -262,7 +269,7 @@ function relative_path() {
     fi
 
     # If path is already relative, return it
-    if [[ "$target_path" != /* ]] && [[ "$target_path" != \\* ]]; then
+    if ! _is_absolute_path "$target_path"; then
         printf '%s' "$target_path"
         return 0
     fi
@@ -279,6 +286,12 @@ function relative_path() {
 
     # Get absolute PWD (resolve symlinks)
     abs_pwd="$(pwd)"
+
+    # Git Bash may report either path as D:\dir instead of /d/dir
+    if command -v cygpath > /dev/null 2>&1; then
+        abs_path="$(cygpath -u "$abs_path")"
+        abs_pwd="$(cygpath -u "$abs_pwd")"
+    fi
 
     # If paths are identical, return "."
     if [[ "$abs_path" == "$abs_pwd" ]]; then
