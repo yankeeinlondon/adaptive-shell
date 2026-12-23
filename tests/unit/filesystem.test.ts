@@ -3,6 +3,9 @@ import { sourceScript } from "../helpers"
 import { mkdirSync, writeFileSync, rmSync, existsSync } from 'fs'
 import { join } from 'path'
 
+/** Git Bash mixes both kinds of slash in one path */
+const slashes = (path: string) => path.replace(/\\/g, '/')
+
 describe('filesystem utilities', () => {
   const testDir = join(process.cwd(), 'tests', '.tmp-filesystem-test')
   const testFile = join(testDir, 'test-file.txt')
@@ -368,7 +371,7 @@ describe('filesystem utilities', () => {
       writeFileSync(fileInPwd, 'test')
       const api = sourceScript('./utils.sh')('get_file_path')('example.txt')
       expect(api).toBeSuccessful()
-      expect(api.result.stdout).toBe(fileInPwd)
+      expect(slashes(api.result.stdout)).toBe(slashes(fileInPwd))
     })
 
     it('should find file in repository root when not in PWD', () => {
@@ -383,7 +386,7 @@ describe('filesystem utilities', () => {
       writeFileSync(fileInSubDir, 'nested content')
       const api = sourceScript('./utils.sh')('get_file_path')('nested.txt')
       expect(api).toBeSuccessful()
-      expect(api.result.stdout).toBe(fileInSubDir)
+      expect(slashes(api.result.stdout)).toBe(slashes(fileInSubDir))
     })
 
     it('should find file up to depth 5', () => {
@@ -391,7 +394,7 @@ describe('filesystem utilities', () => {
       writeFileSync(fileInDeepDir, 'deep content')
       const api = sourceScript('./utils.sh')('get_file_path')('deep.txt')
       expect(api).toBeSuccessful()
-      expect(api.result.stdout).toBe(fileInDeepDir)
+      expect(slashes(api.result.stdout)).toBe(slashes(fileInDeepDir))
     })
 
     it('should fail when file not found', () => {
@@ -409,7 +412,7 @@ describe('filesystem utilities', () => {
       writeFileSync(fileInPwd, 'test')
       const api = sourceScript('./utils.sh')('get_file_path')('some/path/example.txt')
       expect(api).toBeSuccessful()
-      expect(api.result.stdout).toBe(fileInPwd)
+      expect(slashes(api.result.stdout)).toBe(slashes(fileInPwd))
     })
 
     it('should prioritize PWD over repo root when file exists in both', () => {
@@ -417,7 +420,7 @@ describe('filesystem utilities', () => {
       writeFileSync(fileInPwd, 'in pwd')
       const api = sourceScript('./utils.sh')('get_file_path')('example.txt')
       expect(api).toBeSuccessful()
-      expect(api.result.stdout).toBe(fileInPwd)
+      expect(slashes(api.result.stdout)).toBe(slashes(fileInPwd))
     })
 
     it('should return first match when multiple files exist in subdirectories', () => {

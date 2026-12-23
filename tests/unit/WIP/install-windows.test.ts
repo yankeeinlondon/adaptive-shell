@@ -1,3 +1,4 @@
+import { pathWithLocalBin } from '../../helpers/platform'
 import { describe, it, expect } from 'vitest'
 import { sourceScript } from "../../helpers"
 import { spawnSync } from 'child_process'
@@ -61,7 +62,7 @@ echo "$exit_code"
       // ADAPTIVE_SHELL is critical for path resolution in shell scripts
       ADAPTIVE_SHELL: process.cwd(),
       // Ensure ~/.local/bin is in PATH for user-installed tools on WSL
-      PATH: `${process.env.HOME}/.local/bin:${process.env.PATH}`
+      PATH: pathWithLocalBin()
     }
   })
 

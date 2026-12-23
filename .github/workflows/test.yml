@@ -32,3 +32,5 @@ jobs:
         with:
             transpile: false
             nodeVersion: '["22.x"]'
+            # Windows runs natively under Git Bash
+            choco_install: yq

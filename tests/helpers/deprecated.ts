@@ -1,3 +1,4 @@
+import { pathWithLocalBin } from './platform'
 import { execSync } from 'child_process'
 import { isUndefined } from 'inferred-types';
 import { TestOptions } from './index';
@@ -40,7 +41,7 @@ export function bash(script: string, options?: TestOptions): string {
                 ROOT: process.cwd(),
                 ADAPTIVE_SHELL: process.cwd(),
                 // Ensure ~/.local/bin is in PATH for user-installed tools (e.g., yq on WSL)
-                PATH: `${process.env.HOME}/.local/bin:${process.env.PATH}`,
+                PATH: pathWithLocalBin(),
                 ...options?.env
             }
         }).trim()
@@ -116,7 +117,7 @@ export function bashWithStderr(script: string, options?: TestOptions): string {
                 CI: 'true',
                 ROOT: process.cwd(),
                 ADAPTIVE_SHELL: process.cwd(),
-                PATH: `${process.env.HOME}/.local/bin:${process.env.PATH}`,
+                PATH: pathWithLocalBin(),
                 ...options?.env
             }
         })
@@ -163,7 +164,7 @@ export function bashNoTrimStart(script: string, options?: TestOptions): string {
                 CI: 'true',
                 ROOT: process.cwd(),
                 ADAPTIVE_SHELL: process.cwd(),
-                PATH: `${process.env.HOME}/.local/bin:${process.env.PATH}`,
+                PATH: pathWithLocalBin(),
                 ...options?.env
             }
         })

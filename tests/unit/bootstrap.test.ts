@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { isShellAvailable } from '../helpers'
+import { isWindows } from '../helpers/platform'
 
 /**
  * Host the bash code under test should believe it is running on.
@@ -96,6 +97,8 @@ ${script}
       ADAPTIVE_SHELL: REPO_ROOT,
       ADAPTIVE_PKG_MANAGER: '',
       ADAPTIVE_OS_RELEASE: join(workDir, 'os-release'),
+      // Git Bash copies files on `ln -s` unless told to make real links
+      ...(isWindows ? { MSYS: 'winsymlinks:nativestrict' } : {}),
       ...env
     }
   })
@@ -454,10 +457,11 @@ _nix_profile_verb`], { cwd: REPO_ROOT, encoding: 'utf-8', env: { ...process.env,
   })
 
   describe('fx installation', () => {
-    it.each([
+    // Git Bash only treats .exe files and scripts as executable
+    it.each(([
       { host: 'linux', manager: 'apt-get', asset: 'fx_linux_amd64', binary: 'fx' },
       { host: 'windows', manager: 'winget', asset: 'fx_windows_amd64.exe', binary: 'fx.exe' }
-    ] as const)('uses an upstream release when the host package manager has no fx package on $host',
+    ] as const).filter(({ host }) => host === 'windows' || !isWindows))('uses an upstream release when the host package manager has no fx package on $host',
       ({ host, manager, asset, binary }) => {
         const result = runBootstrap({
           host,
@@ -2349,19 +2353,25 @@ for f in *; do [ -n "$(find "$f" -perm 400)" ] && echo "400: $f"; done
 
       const protectedKeys = '400: id_mldsa44_ed25519\n400: id_rsa\n400: id_rsa_old\nlinked target untouched\n'
 
-      it('protects private keys and nothing else', () => {
+      it('leaves modes alone on Windows, where Git Bash cannot store them', () => {
+        const result = runPqStep(`${setup}; bootstrap_step_pq_ssh`, { host: 'windows' })
+        expect(result.stderr).not.toContain('mode 400')
+        expect(result.stdout).not.toContain('private SSH key permissions')
+      })
+
+      it.skipIf(isWindows)('protects private keys and nothing else', () => {
         const result = runPqStep(`${setup}; bootstrap_step_pq_ssh${show}`)
         expect(result.stdout).toContain(protectedKeys)
         expect(result.stderr).toContain('mode 400')
       })
 
-      it('also protects keys after setup makes changes', () => {
+      it.skipIf(isWindows)('also protects keys after setup makes changes', () => {
         const result = runPqStep(`${setup}; rm -f "$ADAPTIVE_SSH_DIR"/*; bootstrap_step_pq_ssh${show}`)
         expect(result.stdout).toContain('ASKED')
         expect(result.stdout).toContain(protectedKeys)
       })
 
-      it('says nothing when they are already protected', () => {
+      it.skipIf(isWindows)('says nothing when they are already protected', () => {
         const result = runPqStep(`${setup}; chmod 400 id_rsa id_rsa_old id_mldsa44_ed25519; bootstrap_step_pq_ssh`)
         expect(result.stderr).not.toContain('mode 400')
       })
@@ -2473,7 +2483,8 @@ _pq_ssh_extra_dirs() { [ -z "$EXTRA" ] || echo "$EXTRA"; }
 # Only the basic utilities, so the host's own OpenSSH stays out of the way
 mkdir -p "$HOME/sys"
 for util in sh bash grep cat mkdir rm ln chmod head find mv tee env git readlink; do
-  ln -s "$(type -P "$util")" "$HOME/sys/$util"
+  printf '#!/bin/sh\\nexec "%s" "$@"\\n' "$(type -P "$util")" > "$HOME/sys/$util"
+  chmod +x "$HOME/sys/$util"
 done
 BASE_PATH="$HOME/sys"
 OLD=(ssh ssh-keygen ssh-add ssh-agent scp sftp ssh-keyscan)
@@ -3046,9 +3057,10 @@ show() { echo "== config"; cat "$HOME/.ssh/config"; echo "== extra"; cat "$HOME/
 bootstrap_pq_ssh_config
 show
 cmp "$HOME/original" "$HOME"/.local/share/adaptive/ssh/config-backups/*/0-config && echo "BACKED UP"
-[ -n "$(find "$HOME/.ssh/config" -perm 600)" ] && echo "MODE KEPT"
+[ -n "$(find "$HOME/.ssh/config" -perm 600)" ] && echo "MODE KEPT" >&2
 ls "$HOME/.ssh/conf.d"`)
         expect(result.stdout).toContain('ASKED: Update their IdentityFile lines to use your new keys?')
+        if (!isWindows) expect(result.stderr).toContain('MODE KEPT')
         expect(result.stdout).toContain(`== config
 Include conf.d/*
 IdentityFile ~/.ssh/id_mldsa44_ed25519
@@ -3076,7 +3088,6 @@ Host extra
   IdentityFile ~/.ssh/id_rsa
 == end
 BACKED UP
-MODE KEPT
 extra
 `)
         expect(result.stdout).toContain('INSTALLED: SSH config updated for the new keys')

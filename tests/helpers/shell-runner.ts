@@ -1,3 +1,4 @@
+import { pathWithLocalBin } from './platform'
 import { execSync, spawnSync } from 'child_process'
 
 export type ShellType = 'bash' | 'zsh'
@@ -55,7 +56,7 @@ export function runInShell(
     ROOT: process.cwd(),
     ADAPTIVE_SHELL: process.cwd(),
     // Ensure ~/.local/bin is in PATH for user-installed tools (e.g., yq on WSL)
-    PATH: `${process.env.HOME}/.local/bin:${process.env.PATH}`,
+    PATH: pathWithLocalBin(),
     ...options?.env,
     // PWD must come last and match the spawn cwd: an inherited PWD may
     // contain symlinked path components (e.g. ~/.config -> ~/config) which
@@ -124,7 +125,7 @@ export function shellExitCode(
  */
 export function isShellAvailable(shell: ShellType): boolean {
   try {
-    const result = spawnSync('which', [shell], { encoding: 'utf-8' })
+    const result = spawnSync(shell, ['-c', 'exit 0'], { encoding: 'utf-8' })
     return result.status === 0
   } catch {
     return false
