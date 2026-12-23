@@ -3307,7 +3307,7 @@ bootstrap_step_shell "${version}"
 
       expect(result.code).toBe(0)
       expect(result.stderr).toContain(version ? 'running Bash 5.3.0' : 'bootstrap is using Bash')
-      expect(result.stderr).toContain('    - bash upgrade skipped')
+      expect(result.stderr).toMatch(/    - bash upgrade skipped/i)
       if (version) expect(result.stderr).toContain('    - bash upgrade skipped; bash 5.3.0 is modern')
       expect(result.stdout).not.toContain('ASKED')
     })

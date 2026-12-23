@@ -94,7 +94,7 @@ function stdout() {
 
 function panic() {
     local -r msg="${1:?no message passed to error()!}"
-    local -ri code=$(( "${2:-1}" ))
+    local -ri code=$(( ${2:-1} ))
     local -r fn="${3:-${FUNCNAME[1]}}" || echo "unknown"
 
     # shellcheck source="../color.sh"
@@ -142,7 +142,7 @@ function debug() {
 # sends a formatted error message to STDERR
 function error() {
     local -r msg="${1:?no message passed to error()!}"
-    local -ri code=$(( "${2:-1}" ))
+    local -ri code=$(( ${2:-1} ))
     local -r fn="${3:-${FUNCNAME[1]}}"
 
     # shellcheck source="../color.sh"

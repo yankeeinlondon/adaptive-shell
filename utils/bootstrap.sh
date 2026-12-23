@@ -3912,7 +3912,7 @@ function bootstrap_pq_ssh_hosts() {
     fi
     if [ "${#forges[@]}" -gt 0 ]; then
         logc "    - add {{BOLD}}${rsa}.pub{{RESET}} in the web settings of $(_bootstrap_join "${forges[@]}")"
-        BOOTSTRAP_TODO+=("add ${rsa/#"${HOME}"/\~}.pub to $(_bootstrap_join "${forges[@]}")")
+        BOOTSTRAP_TODO+=("add ~${rsa#"${HOME}"}.pub to $(_bootstrap_join "${forges[@]}")")
     fi
     [ "${#pending[@]}" -gt 0 ] || return 0
 
