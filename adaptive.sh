@@ -29,8 +29,6 @@ unset -f __adaptive_resolve_root
 ROOT="${ADAPTIVE_SHELL}"
 UTILS="${ROOT}/utils"
 REPORTS="${ROOT}/reports"
-# Get the directory of the current script
-CONFIG_LOCATION="${HOME}/.config/sh"
 COMPLETIONS="${HOME}/.completions"
 
 # ensure_autoload
@@ -328,7 +326,7 @@ function adaptive_setup() {
 
     if has_command "pm2"; then
         # shellcheck source="./resources/_pm2"
-        source "${CONFIG_LOCATION}/resources/_pm2"
+        source "${ROOT}/resources/_pm2"
     fi
 
     if is_mac; then
