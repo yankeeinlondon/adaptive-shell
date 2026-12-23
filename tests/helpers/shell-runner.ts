@@ -132,6 +132,13 @@ export function isShellAvailable(shell: ShellType): boolean {
 }
 
 /**
+ * Check if a command such as `jq` is on PATH
+ */
+export function isCommandAvailable(command: string): boolean {
+  return spawnSync('which', [command], { encoding: 'utf-8' }).status === 0
+}
+
+/**
  * Helper to run tests in both shells and compare results
  * Throws if the behavior differs between shells
  */
