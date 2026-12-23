@@ -8,9 +8,17 @@ permissions:
   contents: read
   id-token: write
 
+# A new push replaces the run for the previous one
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: testing
     uses: yankeeinlondon/gha/.github/workflows/test.yml@main
+    # Keep these in step with test.yml
     with:
-        transpile: true
+        transpile: false
+        nodeVersion: '["22.x"]'
+        use_wsl: true
