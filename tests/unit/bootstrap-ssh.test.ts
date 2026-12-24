@@ -301,7 +301,8 @@ bootstrap_step_pq_ssh`)
 
     it.each([
       ['ssh-mldsa44-ed25519', 0],
-      ['ssh-mldsa44-ed25519@openssh.com', 1],
+      ['ssh-mldsa44-ed25519@openssh.com', 0],
+      ['ssh-mldsa44-ed25519-cert-v01@openssh.com', 1],
       ['ssh-ed25519', 1]
     ])('detects support from the key type %s', (type, code) => {
       const result = runPqStep(`ssh() { echo ${type}; }; real_pq_ssh_supported; echo "CODE: $?"`)
