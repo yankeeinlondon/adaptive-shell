@@ -231,6 +231,12 @@ KEYS`
         expect(result.stdout).toContain('TODO: \n')
       })
 
+      it('does not count an experimental post-quantum key', () => {
+        const result = runPqStep(`mkdir -p "$HOME/.ssh"; echo 'ssh-mldsa44-ed25519@openssh.com DDDD ken@laptop' > "$HOME/.ssh/authorized_keys"; bootstrap_pq_ssh_authorized_keys`)
+        expect(result.stderr).toContain('experimental post-quantum')
+        expect(result.stdout).toContain('TODO: move 1 login(s)')
+      })
+
       it('says nothing when every login has a post-quantum key or the file is missing', () => {
         const all = runPqStep(`mkdir -p "$HOME/.ssh"; echo 'ssh-mldsa44-ed25519 DDDD ken@laptop' > "$HOME/.ssh/authorized_keys"; bootstrap_pq_ssh_authorized_keys`)
         const none = runPqStep('bootstrap_pq_ssh_authorized_keys')

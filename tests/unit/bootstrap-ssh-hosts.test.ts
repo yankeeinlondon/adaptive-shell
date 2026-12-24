@@ -118,16 +118,28 @@ cat "$HOME/${PROMPT}"`)
 
       it('logs in with the archived copy of the key a host names first', () => {
         const result = runPqStep(`${hosts}
-echo 'ssh-mldsa44-ed25519@openssh.com PQ' > "$HOME/.ssh/id_mldsa44_ed25519.pub"
 echo 'ssh-ed25519 CURVE' > "$HOME/.ssh/id_ed25519_old.pub"; : > "$HOME/.ssh/id_ed25519_old"
 host modern modern.lan '~/.ssh/id_ed25519'
 remote modern 'ssh-ed25519 CURVE\\n'
 bootstrap_pq_ssh_hosts
 show modern`)
         expect(logins(result.calls)[0]).toMatch(/-i \S+\/id_ed25519_old -- modern sh -c/)
-        expect(result.calls.join('\n')).toContain('PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519@openssh.com ')
-        expect(result.stdout).toContain('== modern\nssh-ed25519 CURVE\nssh-mldsa44-ed25519@openssh.com PQ\nssh-rsa NEW\n')
+        expect(result.calls.join('\n')).toContain('PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519 ')
+        expect(result.stdout).toContain('== modern\nssh-ed25519 CURVE\nssh-mldsa44-ed25519 PQ\nssh-rsa NEW\n')
         expect(result.stderr).toContain('post-quantum and RSA 4096 keys verified')
+      })
+
+      it('never sends or tries an experimental post-quantum key', () => {
+        const result = runPqStep(`${hosts}
+echo 'ssh-mldsa44-ed25519@openssh.com PQ' | tee "$HOME/.ssh/id_mldsa44_ed25519.pub" > "$HOME/.ssh/id_mldsa44_ed25519_old.pub"
+: > "$HOME/.ssh/id_mldsa44_ed25519_old"
+host home 10.0.0.2 '~/.ssh/id_mldsa44_ed25519'
+remote home 'ssh-rsa OLD\\n'
+bootstrap_pq_ssh_hosts
+show home`)
+        expect(result.calls.join('\n')).not.toContain('mldsa44')
+        expect(result.stdout).toContain('== home\nssh-rsa OLD\nssh-rsa NEW\n')
+        expect(result.stderr).toContain('RSA 4096 key verified')
       })
 
       it('tries every earlier key before giving up on a host', () => {

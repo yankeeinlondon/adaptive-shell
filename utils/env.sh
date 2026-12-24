@@ -93,12 +93,13 @@ function adaptive_ssh_shim_dir() {
 
 # archived_ssh_keys
 #
-# Prints the private RSA and elliptic-curve keys in ~/.ssh that the bootstrap
-# archived as `<key>_old`, `<key>_old2` and so on. Works in Bash and zsh.
+# Prints the private RSA, elliptic-curve and experimental post-quantum keys in
+# ~/.ssh that the bootstrap archived as `<key>_old`, `<key>_old2` and so on. Works in Bash and zsh.
 function archived_ssh_keys() {
     [ -z "${ZSH_VERSION:-}" ] || setopt local_options null_glob
     local key
-    for key in "${HOME}/.ssh/id_rsa_old"* "${HOME}/.ssh/id_ed25519_old"* "${HOME}/.ssh/id_ecdsa_old"*; do
+    for key in "${HOME}/.ssh/id_rsa_old"* "${HOME}/.ssh/id_ed25519_old"* "${HOME}/.ssh/id_ecdsa_old"* \
+        "${HOME}/.ssh/id_mldsa44_ed25519_old"*; do
         [ -f "${key}" ] || continue
         # Leaves out public keys and certificates
         case "${key##*_old}" in
