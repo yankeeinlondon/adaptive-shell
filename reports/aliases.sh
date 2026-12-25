@@ -28,24 +28,30 @@ allow_errors
 # `.` is added when no path was given. Option values are not counted as
 # paths: required ones (`-L 3`, bundled `-lTL 3`, `--sort name`) and the
 # optional words that follow `--icons`, `--hyperlink`, `--color`,
-# `--classify` or `--color-scale` (`always`, `auto`, `never`, `all`,
-# `age`, `size`).
+# `--classify`, `--color-scale` or `--absolute` (`always`, `auto`, `never`,
+# `all`, `age`, `size`, `on`, `off`, `follow`). Everything after `--` is a
+# path.
 function __eza() {
     if [[ ! -t 0 && " $* " != *" --stdin "* ]]; then
         local arg
         local has_path=0
         # 0 = next arg is free, 1 = next arg is a required value,
-        # 2 = next arg is a value only if it is one of the optional words
+        # 2 = next arg is a value only if it is one of the optional words,
+        # 3 = options have ended, so next arg is a path
         local expect_value=0
 
         for arg in "$@"; do
+            if [[ $expect_value -eq 3 ]]; then
+                has_path=1
+                break
+            fi
             if [[ $expect_value -eq 1 ]]; then
                 expect_value=0
                 continue
             fi
             if [[ $expect_value -eq 2 ]]; then
                 case "$arg" in
-                    always|auto|never|all|age|size)
+                    always|auto|never|all|age|size|on|off|follow)
                         continue
                         ;;
                 esac
@@ -55,8 +61,11 @@ function __eza() {
                 -L|--level|-w|--width|-I|--ignore-glob|-s|--sort|-t|--time|--time-style|--color-scale-mode|--colour-scale-mode)
                     expect_value=1
                     ;;
-                -F|--classify|--color|--colour|--icons|--hyperlink|--color-scale|--colour-scale)
+                -F|--classify|--color|--colour|--icons|--hyperlink|--color-scale|--colour-scale|--absolute)
                     expect_value=2
+                    ;;
+                --)
+                    expect_value=3
                     ;;
                 --*)
                     ;;

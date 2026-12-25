@@ -69,6 +69,34 @@ describe('aliases.sh', () => {
       expect(result.stdout).toBe('arg:--icons\narg:src\nstdin:')
     })
 
+    it.each(shells)('does not count the value of --absolute as a path (%s)', shell => {
+      const result = runWithFakeEza(shell, `
+        for value in on off follow; do printf 'x' | __eza --absolute "$value"; done
+        printf 'x' | __eza --absolute src
+      `)
+      expect(result.code).toBe(0)
+      expect(result.stdout).toBe([
+        'arg:--absolute', 'arg:on', 'arg:.', 'stdin:',
+        'arg:--absolute', 'arg:off', 'arg:.', 'stdin:',
+        'arg:--absolute', 'arg:follow', 'arg:.', 'stdin:',
+        'arg:--absolute', 'arg:src', 'stdin:',
+      ].join('\n'))
+    })
+
+    it.each(shells)('treats everything after -- as a path (%s)', shell => {
+      const result = runWithFakeEza(shell, `
+        printf 'x' | __eza -A -- -dash
+        printf 'x' | __eza --icons -- always
+        printf 'x' | __eza -A --
+      `)
+      expect(result.code).toBe(0)
+      expect(result.stdout).toBe([
+        'arg:-A', 'arg:--', 'arg:-dash', 'stdin:',
+        'arg:--icons', 'arg:--', 'arg:always', 'stdin:',
+        'arg:-A', 'arg:--', 'arg:.', 'stdin:',
+      ].join('\n'))
+    })
+
     it.each(shells)('passes stdin through untouched with --stdin (%s)', shell => {
       const result = runWithFakeEza(shell, `printf 'from-stdin' | __eza --stdin`)
       expect(result.code).toBe(0)
