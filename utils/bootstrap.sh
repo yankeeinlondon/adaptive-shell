@@ -2143,7 +2143,7 @@ function bootstrap_step_bash() {
 # `@openssh.com` type of 10.4 and 10.5 is not compatible with it.
 function pq_ssh_supported() {
     has_command "ssh" || return 1
-    ssh -Q key 2> /dev/null | grep -Fxq 'ssh-mldsa44-ed25519'
+    ssh -Q key 2> /dev/null | grep -Eq $'^ssh-mldsa44-ed25519\r?$'
 }
 
 # _pq_ssh_experimental_key <private key>
@@ -2187,7 +2187,7 @@ _PQ_SSH_TOOLS=(ssh ssh-keygen ssh-add ssh-agent scp sftp ssh-keyscan)
 function _pq_ssh_dir_supported() {
     local -r dir="${1:?directory missing in call to _pq_ssh_dir_supported}"
     [ -x "${dir}/ssh" ] || return 1
-    "${dir}/ssh" -Q key 2> /dev/null < /dev/null | grep -Fxq 'ssh-mldsa44-ed25519'
+    "${dir}/ssh" -Q key 2> /dev/null < /dev/null | grep -Eq $'^ssh-mldsa44-ed25519\r?$'
 }
 
 # _pq_ssh_version <dir>
@@ -2213,8 +2213,9 @@ function _pq_ssh_extra_dirs() {
         local -r program_files="${ProgramW6432:-${PROGRAMW6432:-${ProgramFiles:-${PROGRAMFILES:-}}}}"
         if [ -n "${program_files}" ] && has_command "cygpath"; then
             cygpath -u "${program_files}/OpenSSH"
+            cygpath -u "${program_files}/Git/usr/bin"
         fi
-        printf '%s\n' "${HOME}/scoop/apps/openssh/current" /usr/bin
+        printf '%s\n' "$(adaptive_editor_install_dir)/ssh/portable-git/usr/bin" "${HOME}/scoop/apps/openssh/current" /usr/bin
     else
         printf '%s\n' /home/linuxbrew/.linuxbrew/bin /home/linuxbrew/.linuxbrew/opt/openssh/bin \
             "${HOME}/.linuxbrew/bin" /usr/local/bin /usr/bin
@@ -2256,6 +2257,11 @@ function _pq_ssh_install_dir() {
             best_count="${count}"
         fi
     done
+    # /usr/bin belongs to whichever Git Bash installation is running. Store
+    # the physical Windows path so wrappers also work from another Git Bash.
+    if is_windows && has_command "cygpath"; then
+        best="$(cygpath -am "${best}")" || return 1
+    fi
     printf '%s\n' "${best}"
 }
 
@@ -2573,6 +2579,9 @@ function _pq_ssh_upgrade() {
 # Returns true when the bootstrap can safely upgrade OpenSSH by itself. Arch is
 # excluded because upgrading one package there can leave sshd unable to start.
 function _pq_ssh_can_upgrade() {
+    # Git for Windows owns its bundled OpenSSH. Upgrade Git outside its running
+    # Bash process, or install a newer client alongside it.
+    is_windows && return 1
     case "$(host_pkg_manager)" in
         apt|apk|dnf|yum|brew|port|zypper|nix) return 0 ;;
         *) return 1 ;;
@@ -3353,6 +3362,7 @@ function _pq_ssh_config_files() {
         seen="${seen}${file}"$'\n'
         printf '%s\n' "${file}"
         while IFS= read -r line || [ -n "${line}" ]; do
+            line="${line%$'\r'}"
             line="${line#"${line%%[![:space:]]*}"}"
             keyword="${line%%[[:space:]=]*}"
             case "${keyword}" in
@@ -3398,6 +3408,7 @@ function _pq_ssh_config_hosts() {
     local seen=" " file line keyword rest item
     while IFS= read -r file; do
         while IFS= read -r line || [ -n "${line}" ]; do
+            line="${line%$'\r'}"
             line="${line#"${line%%[![:space:]]*}"}"
             keyword="${line%%[[:space:]=]*}"
             case "${keyword}" in
@@ -3438,6 +3449,9 @@ function _pq_ssh_config_key() {
         "~/"*) file="${HOME}/${file#"~/"}" ;;
         "%d/"*) file="${HOME}/${file#"%d/"}" ;;
     esac
+    if is_windows && has_command "cygpath" && [[ "${file}" == [A-Za-z]:* ]]; then
+        file="$(cygpath -u "${file}")" || return 1
+    fi
     printf '%s\n' "${file}"
 }
 
@@ -3620,6 +3634,7 @@ function _pq_ssh_login_keys() {
     local -a named=() candidates=()
     local line file seen=$'\n'
     while IFS= read -r line; do
+        line="${line%$'\r'}"
         case "${line}" in
             identityfile\ *) named+=("$(_pq_ssh_config_key "${line#identityfile }")") ;;
         esac
@@ -3651,6 +3666,7 @@ function _pq_ssh_login_keys() {
 function _pq_ssh_setting() {
     local line
     while IFS= read -r line; do
+        line="${line%$'\r'}"
         if [ "${line%% *}" = "${2}" ]; then
             printf '%s\n' "${line#* }"
             return 0
@@ -3735,15 +3751,12 @@ sh -c 'umask 077; f="$HOME/.ssh/authorized_keys"; mkdir -p "$HOME/.ssh" && touch
 REMOTE
 }
 
-# _pq_ssh_windows_append_command
+# _pq_ssh_windows_append_script
 #
-# Encode the script for both cmd.exe and PowerShell login shells. Read only
-# public keys from stdin and preserve the existing OpenSSH file permissions.
-function _pq_ssh_windows_append_command() {
-    has_command iconv && has_command base64 || return 1
-    local encoded
-    encoded="$(set -o pipefail
-        iconv -f UTF-8 -t UTF-16LE << 'REMOTE' | base64 | tr -d '\r\n'
+# Prints the PowerShell that adds keys. Bash 3.2 cannot parse this heredoc
+# inside a command substitution, so it has its own function.
+function _pq_ssh_windows_append_script() {
+    cat << 'REMOTE'
 $ErrorActionPreference = 'Stop'
 try {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -3779,7 +3792,17 @@ try {
     exit 1
 }
 REMOTE
-    )" || return 1
+}
+
+# _pq_ssh_windows_append_command
+#
+# Encode the script for both cmd.exe and PowerShell login shells. Read only
+# public keys from stdin and preserve the existing OpenSSH file permissions.
+function _pq_ssh_windows_append_command() {
+    has_command iconv && has_command base64 || return 1
+    local encoded
+    encoded="$(set -o pipefail
+        _pq_ssh_windows_append_script | iconv -f UTF-8 -t UTF-16LE | base64 | tr -d '\r\n')" || return 1
     printf 'powershell.exe -NoProfile -NonInteractive -EncodedCommand %s\n' "${encoded}"
 }
 
@@ -3789,7 +3812,8 @@ REMOTE
 # verify which identity authenticated, since configured identity files still apply.
 # Set BOOTSTRAP_SSH_BATCH to keep ssh from asking for anything.
 function _pq_ssh_login() {
-    local -r alias="${1}" key="${2}" algorithms="${3}" debug_log="${4}"
+    local -r alias="${1}" key="${2}" algorithms="${3}"
+    local debug_log="${4}"
     shift 4
     local -a options=(-T -o ControlPath=none -o ClearAllForwardings=yes -o ForwardAgent=no
         -o PermitLocalCommand=no -o ConnectTimeout=10 -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no
@@ -3801,6 +3825,11 @@ function _pq_ssh_login() {
         options+=(-o BatchMode=yes)
     fi
     if [ -n "${debug_log}" ]; then
+        # A portable OpenSSH may use a different Git Bash root and /tmp.
+        # Both runtimes must refer to the same physical debug file.
+        if is_windows && has_command "cygpath"; then
+            debug_log="$(cygpath -am "${debug_log}")" || return 1
+        fi
         options+=(-v -E "${debug_log}")
     fi
     LC_ALL=C _bootstrap_exec ssh "${options[@]}" -- "${alias}" "$@"
@@ -4283,6 +4312,191 @@ function _pq_ssh_classic_authorized_keys() {
     ' "${file}"
 }
 
+# _pq_ssh_vouch_script
+#
+# Prints the script a host runs to show its newer public keys. It signs them
+# with each older key it holds, which proves that the same machine owns both.
+# Public keys alone prove nothing, since anyone can copy them.
+function _pq_ssh_vouch_script() {
+    cat << 'REMOTE'
+main() {
+    cd "$HOME/.ssh" 2> /dev/null || return 0
+    SSH_ASKPASS_REQUIRE=never; export SSH_ASKPASS_REQUIRE
+    keys="$(mktemp)" || return 1
+    trap 'rm -f "$keys"' EXIT
+    for f in id_mldsa44_ed25519 id_rsa; do
+        [ -f "$f" ] && [ -r "$f.pub" ] || continue
+        read -r type blob _ < "$f.pub"
+        case "$type" in ssh-mldsa44-ed25519 | ssh-rsa) printf '%s %s\n' "$type" "$blob" ;; esac
+    done > "$keys"
+    [ -s "$keys" ] || return 0
+    sed 's/^/adaptive-new /' "$keys"
+    for f in *.pub; do
+        [ -f "${f%.pub}" ] || continue
+        read -r type blob _ < "$f"
+        case "$type" in ssh-ed25519 | ssh-rsa | ecdsa-sha2-*) ;; *) continue ;; esac
+        signature="$(ssh-keygen -Y sign -n adaptive-shell-keys -f "${f%.pub}" < "$keys" 2> /dev/null | tr '\n' '|')"
+        [ -z "$signature" ] || printf 'adaptive-sig %s %s %s\n' "$type" "$blob" "$signature"
+    done
+}
+main < /dev/null
+REMOTE
+}
+
+# _pq_ssh_vouched_keys <alias>
+#
+# Logs in to a host without prompting and prints the output of the vouch
+# script, or nothing when the host cannot be reached or has no POSIX shell.
+function _pq_ssh_vouched_keys() {
+    local key algorithms output
+    for key in "${HOME}/.ssh/id_mldsa44_ed25519" "${HOME}/.ssh/id_rsa"; do
+        [ -r "${key}" ] && [ -r "${key}.pub" ] || continue
+        algorithms="rsa-sha2-512,rsa-sha2-256"
+        if [ "${key##*/}" = id_mldsa44_ed25519 ]; then
+            pq_ssh_supported && algorithms="$(_pq_ssh_key_type "${key}")" || continue
+        fi
+        if output="$(_pq_ssh_vouch_script | BOOTSTRAP_SSH_BATCH=1 _pq_ssh_login "${1}" "${key}" "${algorithms}" "" sh -s 2> /dev/null)"; then
+            printf '%s\n' "${output}"
+            return 0
+        fi
+    done
+    return 0
+}
+
+# _pq_ssh_authorized_entry <key type> <key blob> <file>
+#
+# Prints the options of a key in authorized_keys on one line and its comment on
+# the next. Fails when the key is not listed or is a certificate authority.
+function _pq_ssh_authorized_entry() {
+    KEY="${1} ${2}" awk '
+        /^[[:space:]]*#/ { next }
+        {
+            sub(/\r$/, "")
+            at = index($0, ENVIRON["KEY"])
+            if (!at) next
+            options = substr($0, 1, at - 1)
+            comment = substr($0, at + length(ENVIRON["KEY"]))
+            if (options != "" && options !~ /[ \t]$/ || comment != "" && comment !~ /^[ \t]/) next
+            if (tolower(options) ~ /cert-authority/) next
+            gsub(/^[ \t]+|[ \t]+$/, "", options)
+            gsub(/^[ \t]+|[ \t]+$/, "", comment)
+            print options; print comment
+            found = 1
+            exit
+        }
+        END { exit !found }
+    ' "${3}"
+}
+
+# _pq_ssh_newer_entries <vouch output file> <authorized_keys>
+#
+# Prints the authorized_keys lines to add for a host: its post-quantum and
+# RSA 4096 keys, when a key that is already listed signed them. They keep the
+# listed key's options, so a restricted login stays restricted.
+function _pq_ssh_newer_entries() (
+    local tag type blob signature options comment line
+    local -r safe='^[A-Za-z0-9+/]+=*$'
+    local work
+    work="$(mktemp -d)" || return 1
+    trap 'rm -rf "${work}"' EXIT
+    : > "${work}/keys"
+    while read -r tag type blob _; do
+        [ "${tag}" = adaptive-new ] && [[ "${blob}" =~ ${safe} ]] || continue
+        case "${type}" in
+            ssh-mldsa44-ed25519 | ssh-rsa) printf '%s %s\n' "${type}" "${blob}" >> "${work}/keys" ;;
+        esac
+    done < "${1}"
+
+    while read -r tag type blob signature; do
+        [ "${tag}" = adaptive-sig ] && [[ "${blob}" =~ ${safe} ]] || continue
+        _pq_ssh_authorized_entry "${type}" "${blob}" "${2}" > "${work}/entry" || continue
+        printf 'machine %s %s\n' "${type}" "${blob}" > "${work}/signers"
+        printf '%s' "${signature}" | tr '|' '\n' > "${work}/signature"
+        ssh-keygen -Y verify -f "${work}/signers" -I machine -n adaptive-shell-keys \
+            -s "${work}/signature" < "${work}/keys" > /dev/null 2>&1 || continue
+        { IFS= read -r options; IFS= read -r comment; } < "${work}/entry"
+        while read -r type blob; do
+            # An RSA 4096 public key encodes to 716 characters
+            [ "${type}" != ssh-rsa ] || [ "${#blob}" -ge 700 ] || continue
+            ! _pq_ssh_key_listed "${type} ${blob}" "${2}" || continue
+            line="${options:+${options} }${type} ${blob}${comment:+ ${comment}}"
+            printf '%s\n' "${line}"
+        done < "${work}/keys"
+        return 0
+    done < "${1}"
+)
+
+# bootstrap_pq_ssh_newer_authorized_keys
+#
+# Looks for newer keys on the machines whose older keys are in
+# ~/.ssh/authorized_keys, and offers to add them. Only the hosts in
+# ~/.ssh/config can be asked, and only without a prompt. Keys are never removed.
+function bootstrap_pq_ssh_newer_authorized_keys() {
+    local -r file="${HOME}/.ssh/authorized_keys"
+    local alias settings hostname line entries checks i=0 payload="" seen=$'\n'
+    local -a hosts=() labels=()
+    has_command "ssh" && [ -n "$(_pq_ssh_classic_authorized_keys "${file}")" ] || return 0
+    while IFS= read -r alias; do
+        [ -n "${alias}" ] || continue
+        settings="$(ssh -G -T -- "${alias}" 2> /dev/null < /dev/null)" || continue
+        hostname="$(_pq_ssh_setting "${settings}" hostname)" || hostname="${alias}"
+        _pq_ssh_is_forge "${hostname}" || hosts+=("${alias}")
+    done < <(_pq_ssh_config_hosts)
+    [ "${#hosts[@]}" -gt 0 ] || return 0
+
+    logc "    - checking whether your ${#hosts[@]} SSH host(s) have newer keys than this host's ~/.ssh/authorized_keys"
+    checks="$(mktemp -d)" || return 1
+    for alias in "${hosts[@]}"; do
+        _pq_ssh_vouched_keys "${alias}" > "${checks}/${i}" &
+        i=$((i + 1))
+        [ $((i % 8)) -ne 0 ] || wait
+    done
+    wait
+
+    i=0
+    for alias in "${hosts[@]}"; do
+        entries=""
+        while IFS= read -r line; do
+            [ -n "${line}" ] || continue
+            # Two aliases can name the same machine
+            case "${seen}" in *$'\n'"${line}"$'\n'*) continue ;; esac
+            seen="${seen}${line}"$'\n'
+            entries="${entries}${line}"$'\n'
+        done < <(_pq_ssh_newer_entries "${checks}/${i}" "${file}")
+        i=$((i + 1))
+        [ -n "${entries}" ] || continue
+        payload="${payload}${entries}"
+        case "${entries}" in
+            *"ssh-mldsa44-ed25519 "*"ssh-rsa "*) line="post-quantum and RSA 4096 keys" ;;
+            *"ssh-mldsa44-ed25519 "*) line="post-quantum key" ;;
+            *) line="RSA 4096 key" ;;
+        esac
+        labels+=("{{BOLD}}${alias}{{RESET}} {{DIM}}(${line}){{RESET}}")
+    done
+    rm -rf "${checks}"
+    [ "${#labels[@]}" -gt 0 ] || return 0
+
+    logc "    - these machines can log in here with an older key, which they used to sign newer ones:"
+    _bootstrap_list "${labels[@]}"
+    if ! confirm "Add the newer keys of these ${#labels[@]} machine(s) to ~/.ssh/authorized_keys?"; then
+        BOOTSTRAP_TODO+=("add the newer keys of ${#labels[@]} machine(s) to ~/.ssh/authorized_keys with adaptive_bootstrap")
+        return 0
+    fi
+    line="${payload%$'\n'}"
+    # A file without a final newline would run the first key into its last line
+    if [ -n "$(tail -c 1 "${file}")" ]; then
+        payload=$'\n'"${payload}"
+    fi
+    printf '%s' "${payload}" | _bootstrap_exec tee -a "${file}" > /dev/null
+    if ! grep -qxF -- "${line##*$'\n'}" "${file}"; then
+        logc "    - {{YELLOW}}WARN:{{RESET}} could not write to {{BOLD}}${file}{{RESET}}"
+        BOOTSTRAP_FAILED+=("newer keys in authorized_keys")
+        return 1
+    fi
+    logc "    - added them; the older keys still work until you remove them"
+    BOOTSTRAP_INSTALLED+=("newer keys in authorized_keys")
+}
+
 # bootstrap_pq_ssh_authorized_keys
 #
 # Reports the owners in ~/.ssh/authorized_keys that reach this host without a
@@ -4301,7 +4515,7 @@ function bootstrap_pq_ssh_authorized_keys() {
     done <<< "$(_pq_ssh_classic_authorized_keys)"
 
     if [ "${#weak[@]}" -gt 0 ]; then
-        logc "    - {{YELLOW}}WARN:{{RESET}} these logins in ~/.ssh/authorized_keys have neither a post-quantum key nor the RSA 4096 fallback:"
+        logc "    - {{YELLOW}}WARN:{{RESET}} this host's ~/.ssh/authorized_keys still relies on older keys for these logins; the machines may have newer keys that were never added here:"
         _bootstrap_list "${weak[@]}"
         BOOTSTRAP_TODO+=("move ${#weak[@]} login(s) in ~/.ssh/authorized_keys to post-quantum or RSA 4096 keys")
     fi
@@ -4316,16 +4530,19 @@ function bootstrap_pq_ssh_authorized_keys() {
 # Step 10: checks for post-quantum (ML-DSA-44 + Ed25519) SSH support, a key for
 # this user, an RSA 4096 key for hosts that are not ready for it (like GitHub),
 # and a host key for the SSH server, then offers whatever is missing and
-# archives the keys these replace. Linux gets all of it and macOS gets outgoing
-# logins. Both then point the SSH config at the new keys, offer to add them to
-# the hosts it names, and report the older keys this host still accepts.
+# archives the keys these replace. Linux gets all of it, and macOS and Windows
+# get outgoing logins. Each points the SSH config at the new keys and offers
+# to add them to the hosts it names. Unix hosts also report older incoming keys.
 function bootstrap_step_pq_ssh() {
     _bootstrap_step_pq_ssh_keys || return 1
     local rc=0
-    if is_linux || is_mac; then
+    if is_linux || is_mac || is_windows; then
         bootstrap_pq_ssh_config || rc=1
         bootstrap_pq_ssh_hosts || rc=1
+    fi
+    if is_linux || is_mac; then
         bootstrap_pq_ssh_proxmox || rc=1
+        bootstrap_pq_ssh_newer_authorized_keys || rc=1
         bootstrap_pq_ssh_authorized_keys
     fi
     return "${rc}"
@@ -4341,18 +4558,14 @@ function _bootstrap_step_pq_ssh_keys() {
     if has_command "ssh"; then
         _pq_ssh_check_config ssh || return 1
     fi
-    if is_windows; then
-        bootstrap_pq_ssh_precedence || return 1
-        bootstrap_pq_ssh_side_channels
-        logc "    - key setup is not yet implemented on {{BOLD}}Windows{{RESET}}"
-        return 0
-    fi
-    if ! is_linux && ! is_mac; then
+    if ! is_linux && ! is_mac && ! is_windows; then
         logc "    - skipped: not yet implemented on {{BOLD}}$(os){{RESET}}"
         return 0
     fi
     if is_mac; then
         logc "    - {{DIM}}covers logging in to other hosts; accepting logins is not yet implemented on macOS{{RESET}}"
+    elif is_windows; then
+        logc "    - {{DIM}}covers logging in to other hosts on Windows{{RESET}}"
     fi
 
     local -r user_key="${HOME}/.ssh/id_mldsa44_ed25519" rsa_key="${HOME}/.ssh/id_rsa"
@@ -4360,7 +4573,9 @@ function _bootstrap_step_pq_ssh_keys() {
     local -a missing=() retiring=() superseded=()
     local sshd="" needs_upgrade=0 needs_server=0 needs_user_key=0 needs_rsa_key=0 key old rsa_old="" archived=0
     local user_key_experimental=0 upgrade_status=0
-    sshd="$(_pq_ssh_sshd)" || sshd=""
+    if is_linux; then
+        sshd="$(_pq_ssh_sshd)" || sshd=""
+    fi
 
     # An installed post-quantum OpenSSH behind an older copy needs no upgrade
     bootstrap_pq_ssh_precedence || return 1
@@ -4425,7 +4640,11 @@ function _bootstrap_step_pq_ssh_keys() {
         logc "    - the RSA key an earlier bootstrap staged in {{BOLD}}${staged_dir}{{RESET}} is no longer used and will be removed"
     fi
     if [ "${needs_upgrade}" -eq 1 ] && ! _pq_ssh_can_upgrade; then
-        logc "    - upgrade OpenSSH yourself, then run {{BOLD}}adaptive_bootstrap{{RESET}} again"
+        if is_windows; then
+            logc "    - install a current Git for Windows or another OpenSSH client with standardized post-quantum keys, then run {{BOLD}}adaptive_bootstrap{{RESET}} again"
+        else
+            logc "    - upgrade OpenSSH yourself, then run {{BOLD}}adaptive_bootstrap{{RESET}} again"
+        fi
         BOOTSTRAP_TODO+=("upgrade OpenSSH for post-quantum keys")
         return 0
     fi

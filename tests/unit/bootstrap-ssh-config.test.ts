@@ -211,7 +211,7 @@ KEYS`
       it('separates logins on the RSA 4096 fallback from those with anything weaker', () => {
         const result = runPqStep(`${keys}\nbootstrap_pq_ssh_authorized_keys`)
         const plain = result.stderr.replace(/\x1b\[[0-9;]*m/g, '')
-        expect(plain).toContain(`neither a post-quantum key nor the RSA 4096 fallback:
+        expect(plain).toContain(`still relies on older keys for these logins; the machines may have newer keys that were never added here:
         • ken@shazam (ssh-ed25519, RSA 4096)
         • ken@imac (RSA under 4096 bits, RSA 4096)
         • deploy key (ecdsa-sha2-nistp256)

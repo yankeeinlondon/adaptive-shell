@@ -159,13 +159,32 @@ echo "ACTIVE: $(type -P ssh)"`)
         const result = runPqStep(`${fakes}
 openssh old old ssh; openssh "Program Files/OpenSSH" pq ssh ssh-keygen
 PATH="$HOME/old:$BASE_PATH"; EXTRA="$HOME/Program Files/OpenSSH"
+user_key
 bootstrap_step_pq_ssh
 [ -L "$SHIM/ssh" ] || echo "SCRIPT"
 "$SHIM/ssh-keygen" -t x`, { host: 'windows' })
         expect(result.stdout).toContain('SCRIPT')
         expect(result.stdout).toMatch(/Program Files\/OpenSSH\/ssh-keygen -t x/)
         expect(result.stdout).toMatch(/TODO: make Git use it: git config --global core\.sshCommand "\S+\/Program Files\/OpenSSH\/ssh"/)
-        expect(result.stderr).toContain('key setup is not yet implemented on')
+        expect(result.stderr).toContain('already enabled')
+      })
+
+      it('records the physical installation path on Windows', () => {
+        const result = runPqStep(`${fakes}
+openssh new pq "\${OLD[@]}"
+MOCK_COMMANDS="$MOCK_COMMANDS cygpath "
+cygpath() { [ "$1" = -am ] && echo 'C:/PortableGit/usr/bin'; }
+_pq_ssh_install_dir "$HOME/new"`, { host: 'windows' })
+        expect(result.stdout).toContain('C:/PortableGit/usr/bin\n')
+      })
+
+      it('passes the physical debug log path to a portable Windows client', () => {
+        const result = runPqStep(`
+MOCK_COMMANDS="$MOCK_COMMANDS cygpath "
+cygpath() { [ "$1" = -am ] && echo 'C:/Git/tmp/probe.log'; }
+BOOTSTRAP_SSH_BATCH=1 _pq_ssh_login github.com "$HOME/.ssh/id_rsa" rsa-sha2-512 /tmp/probe.log true`, { host: 'windows' })
+        expect(result.calls).toHaveLength(1)
+        expect(result.calls[0]).toContain('-v -E C:/Git/tmp/probe.log -- github.com true')
       })
 
       it('fixes precedence instead of upgrading when an upgrade is installed', () => {

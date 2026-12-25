@@ -17,6 +17,81 @@ source "${UTILS}/color.sh"
 source "${UTILS}/errors.sh"
 allow_errors
 
+# __eza [eza options] [paths...]
+#
+# Runs `eza` for the `ls`-style aliases. When stdin is a terminal, or
+# `--stdin` is passed, the arguments go to `eza` unchanged.
+#
+# Otherwise eza (0.23.5 at least) reads the paths to list from stdin
+# whenever no path is given. Under an agent or script, stdin is often a
+# pipe that never closes, so `ls` hangs. In that case stdin is closed and
+# `.` is added when no path was given. Option values are not counted as
+# paths: required ones (`-L 3`, bundled `-lTL 3`, `--sort name`) and the
+# optional words that follow `--icons`, `--hyperlink`, `--color`,
+# `--classify`, `--color-scale` or `--absolute` (`always`, `auto`, `never`,
+# `all`, `age`, `size`, `on`, `off`, `follow`). Everything after `--` is a
+# path.
+function __eza() {
+    if [[ ! -t 0 && " $* " != *" --stdin "* ]]; then
+        local arg
+        local has_path=0
+        # 0 = next arg is free, 1 = next arg is a required value,
+        # 2 = next arg is a value only if it is one of the optional words,
+        # 3 = options have ended, so next arg is a path
+        local expect_value=0
+
+        for arg in "$@"; do
+            if [[ $expect_value -eq 3 ]]; then
+                has_path=1
+                break
+            fi
+            if [[ $expect_value -eq 1 ]]; then
+                expect_value=0
+                continue
+            fi
+            if [[ $expect_value -eq 2 ]]; then
+                case "$arg" in
+                    always|auto|never|all|age|size|on|off|follow)
+                        continue
+                        ;;
+                esac
+                expect_value=0
+            fi
+            case "$arg" in
+                -L|--level|-w|--width|-I|--ignore-glob|-s|--sort|-t|--time|--time-style|--color-scale-mode|--colour-scale-mode)
+                    expect_value=1
+                    ;;
+                -F|--classify|--color|--colour|--icons|--hyperlink|--color-scale|--colour-scale|--absolute)
+                    expect_value=2
+                    ;;
+                --)
+                    expect_value=3
+                    ;;
+                --*)
+                    ;;
+                -*[LwIst])
+                    expect_value=1
+                    ;;
+                -*F)
+                    expect_value=2
+                    ;;
+                -*)
+                    ;;
+                *)
+                    has_path=1
+                    ;;
+            esac
+        done
+
+        if [[ $has_path -eq 0 ]]; then
+            set -- "$@" .
+        fi
+        command eza "$@" </dev/null
+    else
+        command eza "$@"
+    fi
+}
+
 function aliases_for_env() {
     local -a aliases=()
 
@@ -74,11 +149,11 @@ function aliases_for_env() {
 
     if has_command "eza"; then
         aliases+=(
-            "ls" "eza --icons=always --hyperlink --group"
-            "la" "eza -a --icons=always --hyperlink --group"
-            "ll" "eza -lhga --git --hyperlink --group"
-            "ld" "eza -lDga --git --hyperlink --group"
-            "lt" "eza -lTL 3 --icons=always --hyperlink --group"
+            "ls" "__eza --icons=always --hyperlink --group"
+            "la" "__eza -a --icons=always --hyperlink --group"
+            "ll" "__eza -lhga --git --hyperlink --group"
+            "ld" "__eza -lDga --git --hyperlink --group"
+            "lt" "__eza -lTL 3 --icons=always --hyperlink --group"
         )
     elif has_command "exa"; then
         aliases+=(

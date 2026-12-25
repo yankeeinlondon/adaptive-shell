@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { runPqStep } from '../helpers/bootstrap'
+import { runPqStep, type HostKind } from '../helpers/bootstrap'
 import { hosts, fleet, logins, PROMPT } from '../helpers/bootstrap-hosts'
 
 describe('bootstrap.sh', () => {
@@ -124,7 +124,7 @@ bootstrap_pq_ssh_hosts`)
         expect(logins(result.calls)[0]).toMatch(/-i \S+\/id_rsa_old2 -- home/)
       })
 
-      it('runs as part of step 10 on macOS and Linux only', () => {
+      it('runs as part of step 10 on macOS, Linux and Windows', () => {
         const run = (host: HostKind) => runPqStep(`${fleet}
 user_key; host_key
 _pq_ssh_sshd() { return 1; }
@@ -132,7 +132,16 @@ confirm() { echo "ASKED: $*"; return 1; }
 bootstrap_step_pq_ssh`, { host })
         expect(run('mac').stdout).toContain('ASKED: Log in to these 4 host(s)')
         expect(run('linux').stdout).toContain('ASKED: Log in to these 4 host(s)')
-        expect(run('windows').stdout).not.toContain('ASKED: Log in')
+        expect(run('windows').stdout).toContain('ASKED: Log in to these 4 host(s)')
+      })
+
+      it('reads Windows SSH config aliases with CRLF line endings', () => {
+        const result = runPqStep(`
+mkdir -p "$HOME/.ssh/conf.d"
+printf 'Include conf.d/*.conf\\r\\nHost first\\r\\n' > "$HOME/.ssh/config"
+printf 'Host second\\r\\n' > "$HOME/.ssh/conf.d/extra.conf"
+_pq_ssh_config_hosts`, { host: 'windows' })
+        expect(result.stdout.split('\nINSTALLED')[0].split('\n')).toEqual(['first', 'second'])
       })
 
       it('reads host aliases from the config and the files it includes', () => {
