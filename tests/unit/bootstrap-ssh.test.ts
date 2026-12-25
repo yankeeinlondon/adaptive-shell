@@ -235,12 +235,21 @@ for f in *; do [ -n "$(find "$f" -perm 400)" ] && echo "400: $f"; done
       expect(result.stdout).toMatch(/^0\n/)
     })
 
-    it('is not yet implemented on Windows', () => {
+    it('leaves a follow-up for an older Windows client', () => {
       const result = runPqStep('SUPPORTED=0; bootstrap_step_pq_ssh', { host: 'windows' })
-      expect(result.stderr).toContain('not yet implemented on')
-      expect(result.stderr).toContain('Windows')
+      expect(result.stderr).toContain('install a current Git for Windows')
+      expect(result.stdout).toContain('TODO: upgrade OpenSSH')
       expect(result.stdout).not.toContain('ASKED')
       expect(result.calls).toEqual([])
+    })
+
+    it('creates outgoing post-quantum and RSA keys on Windows without touching the server', () => {
+      const result = runPqStep('bootstrap_step_pq_ssh', { host: 'windows', rsa: false })
+      expect(result.calls).toEqual([
+        expect.stringMatching(/^ssh-keygen -t rsa -b 4096 -f \S+\/\.ssh\/id_rsa$/),
+        expect.stringMatching(/^ssh-keygen -t mldsa44-ed25519 -f \S+\/id_mldsa44_ed25519$/)
+      ])
+      expect(result.stdout).toContain('INSTALLED: RSA 4096 SSH key post-quantum SSH key')
     })
 
     it('names other systems it does not support', () => {

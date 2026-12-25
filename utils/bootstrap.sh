@@ -2143,7 +2143,7 @@ function bootstrap_step_bash() {
 # `@openssh.com` suffix, so only the exact final name counts.
 function pq_ssh_supported() {
     has_command "ssh" || return 1
-    ssh -Q key 2> /dev/null | grep -Fxq 'ssh-mldsa44-ed25519'
+    ssh -Q key 2> /dev/null | grep -Eq $'^ssh-mldsa44-ed25519\r?$'
 }
 
 # _PQ_SSH_TOOLS
@@ -2157,7 +2157,7 @@ _PQ_SSH_TOOLS=(ssh ssh-keygen ssh-add ssh-agent scp sftp ssh-keyscan)
 function _pq_ssh_dir_supported() {
     local -r dir="${1:?directory missing in call to _pq_ssh_dir_supported}"
     [ -x "${dir}/ssh" ] || return 1
-    "${dir}/ssh" -Q key 2> /dev/null < /dev/null | grep -Fxq 'ssh-mldsa44-ed25519'
+    "${dir}/ssh" -Q key 2> /dev/null < /dev/null | grep -Eq $'^ssh-mldsa44-ed25519\r?$'
 }
 
 # _pq_ssh_version <dir>
@@ -2183,8 +2183,9 @@ function _pq_ssh_extra_dirs() {
         local -r program_files="${ProgramW6432:-${PROGRAMW6432:-${ProgramFiles:-${PROGRAMFILES:-}}}}"
         if [ -n "${program_files}" ] && has_command "cygpath"; then
             cygpath -u "${program_files}/OpenSSH"
+            cygpath -u "${program_files}/Git/usr/bin"
         fi
-        printf '%s\n' "${HOME}/scoop/apps/openssh/current" /usr/bin
+        printf '%s\n' "$(adaptive_editor_install_dir)/ssh/portable-git/usr/bin" "${HOME}/scoop/apps/openssh/current" /usr/bin
     else
         printf '%s\n' /home/linuxbrew/.linuxbrew/bin /home/linuxbrew/.linuxbrew/opt/openssh/bin \
             "${HOME}/.linuxbrew/bin" /usr/local/bin /usr/bin
@@ -2226,6 +2227,11 @@ function _pq_ssh_install_dir() {
             best_count="${count}"
         fi
     done
+    # /usr/bin belongs to whichever Git Bash installation is running. Store
+    # the physical Windows path so wrappers also work from another Git Bash.
+    if is_windows && has_command "cygpath"; then
+        best="$(cygpath -am "${best}")" || return 1
+    fi
     printf '%s\n' "${best}"
 }
 
@@ -2542,6 +2548,9 @@ function _pq_ssh_upgrade() {
 # Returns true when the bootstrap can safely upgrade OpenSSH by itself. Arch is
 # excluded because upgrading one package there can leave sshd unable to start.
 function _pq_ssh_can_upgrade() {
+    # Git for Windows owns its bundled OpenSSH. Upgrade Git outside its running
+    # Bash process, or install a newer client alongside it.
+    is_windows && return 1
     case "$(host_pkg_manager)" in
         apt|apk|dnf|yum|brew|port|zypper|nix) return 0 ;;
         *) return 1 ;;
@@ -3261,6 +3270,7 @@ function _pq_ssh_config_files() {
         seen="${seen}${file}"$'\n'
         printf '%s\n' "${file}"
         while IFS= read -r line || [ -n "${line}" ]; do
+            line="${line%$'\r'}"
             line="${line#"${line%%[![:space:]]*}"}"
             keyword="${line%%[[:space:]=]*}"
             case "${keyword}" in
@@ -3293,6 +3303,7 @@ function _pq_ssh_config_hosts() {
     local seen=" " file line keyword rest item
     while IFS= read -r file; do
         while IFS= read -r line || [ -n "${line}" ]; do
+            line="${line%$'\r'}"
             line="${line#"${line%%[![:space:]]*}"}"
             keyword="${line%%[[:space:]=]*}"
             case "${keyword}" in
@@ -3333,6 +3344,9 @@ function _pq_ssh_config_key() {
         "~/"*) file="${HOME}/${file#"~/"}" ;;
         "%d/"*) file="${HOME}/${file#"%d/"}" ;;
     esac
+    if is_windows && has_command "cygpath" && [[ "${file}" == [A-Za-z]:* ]]; then
+        file="$(cygpath -u "${file}")" || return 1
+    fi
     printf '%s\n' "${file}"
 }
 
@@ -3514,6 +3528,7 @@ function _pq_ssh_login_keys() {
     local -a named=() candidates=()
     local line file seen=$'\n'
     while IFS= read -r line; do
+        line="${line%$'\r'}"
         case "${line}" in
             identityfile\ *) named+=("$(_pq_ssh_config_key "${line#identityfile }")") ;;
         esac
@@ -3543,6 +3558,7 @@ function _pq_ssh_login_keys() {
 function _pq_ssh_setting() {
     local line
     while IFS= read -r line; do
+        line="${line%$'\r'}"
         if [ "${line%% *}" = "${2}" ]; then
             printf '%s\n' "${line#* }"
             return 0
@@ -3632,7 +3648,8 @@ REMOTE
 # verify which identity authenticated, since configured identity files still apply.
 # Set BOOTSTRAP_SSH_BATCH to keep ssh from asking for anything.
 function _pq_ssh_login() {
-    local -r alias="${1}" key="${2}" algorithms="${3}" debug_log="${4}"
+    local -r alias="${1}" key="${2}" algorithms="${3}"
+    local debug_log="${4}"
     shift 4
     local -a options=(-T -o ControlPath=none -o ClearAllForwardings=yes -o ForwardAgent=no
         -o PermitLocalCommand=no -o ConnectTimeout=10 -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no
@@ -3644,6 +3661,11 @@ function _pq_ssh_login() {
         options+=(-o BatchMode=yes)
     fi
     if [ -n "${debug_log}" ]; then
+        # A portable OpenSSH may use a different Git Bash root and /tmp.
+        # Both runtimes must refer to the same physical debug file.
+        if is_windows && has_command "cygpath"; then
+            debug_log="$(cygpath -am "${debug_log}")" || return 1
+        fi
         options+=(-v -E "${debug_log}")
     fi
     LC_ALL=C _bootstrap_exec ssh "${options[@]}" -- "${alias}" "$@"
@@ -4112,15 +4134,17 @@ function bootstrap_pq_ssh_authorized_keys() {
 # Step 10: checks for post-quantum (ML-DSA-44 + Ed25519) SSH support, a key for
 # this user, an RSA 4096 key for hosts that are not ready for it (like GitHub),
 # and a host key for the SSH server, then offers whatever is missing and
-# archives the keys these replace. Linux gets all of it and macOS gets outgoing
-# logins. Both then point the SSH config at the new keys, offer to add them to
-# the hosts it names, and report the older keys this host still accepts.
+# archives the keys these replace. Linux gets all of it, and macOS and Windows
+# get outgoing logins. Each points the SSH config at the new keys and offers
+# to add them to the hosts it names. Unix hosts also report older incoming keys.
 function bootstrap_step_pq_ssh() {
     _bootstrap_step_pq_ssh_keys || return 1
     local rc=0
-    if is_linux || is_mac; then
+    if is_linux || is_mac || is_windows; then
         bootstrap_pq_ssh_config || rc=1
         bootstrap_pq_ssh_hosts || rc=1
+    fi
+    if is_linux || is_mac; then
         bootstrap_pq_ssh_proxmox || rc=1
         bootstrap_pq_ssh_authorized_keys
     fi
@@ -4135,25 +4159,23 @@ function _bootstrap_step_pq_ssh_keys() {
     if has_command "ssh"; then
         _pq_ssh_check_config ssh || return 1
     fi
-    if is_windows; then
-        bootstrap_pq_ssh_precedence || return 1
-        bootstrap_pq_ssh_side_channels
-        logc "    - key setup is not yet implemented on {{BOLD}}Windows{{RESET}}"
-        return 0
-    fi
-    if ! is_linux && ! is_mac; then
+    if ! is_linux && ! is_mac && ! is_windows; then
         logc "    - skipped: not yet implemented on {{BOLD}}$(os){{RESET}}"
         return 0
     fi
     if is_mac; then
         logc "    - {{DIM}}covers logging in to other hosts; accepting logins is not yet implemented on macOS{{RESET}}"
+    elif is_windows; then
+        logc "    - {{DIM}}covers logging in to other hosts on Windows{{RESET}}"
     fi
 
     local -r user_key="${HOME}/.ssh/id_mldsa44_ed25519" rsa_key="${HOME}/.ssh/id_rsa"
     local -r staged_dir="$(_pq_ssh_staged_rsa_dir)"
     local -a missing=() retiring=() superseded=()
     local sshd="" needs_upgrade=0 needs_server=0 needs_user_key=0 needs_rsa_key=0 key old rsa_old="" archived=0
-    sshd="$(_pq_ssh_sshd)" || sshd=""
+    if is_linux; then
+        sshd="$(_pq_ssh_sshd)" || sshd=""
+    fi
 
     # An installed post-quantum OpenSSH behind an older copy needs no upgrade
     bootstrap_pq_ssh_precedence || return 1
@@ -4209,7 +4231,11 @@ function _bootstrap_step_pq_ssh_keys() {
         logc "    - the RSA key an earlier bootstrap staged in {{BOLD}}${staged_dir}{{RESET}} is no longer used and will be removed"
     fi
     if [ "${needs_upgrade}" -eq 1 ] && ! _pq_ssh_can_upgrade; then
-        logc "    - upgrade OpenSSH yourself, then run {{BOLD}}adaptive_bootstrap{{RESET}} again"
+        if is_windows; then
+            logc "    - install a current Git for Windows or another OpenSSH client with standardized post-quantum keys, then run {{BOLD}}adaptive_bootstrap{{RESET}} again"
+        else
+            logc "    - upgrade OpenSSH yourself, then run {{BOLD}}adaptive_bootstrap{{RESET}} again"
+        fi
         BOOTSTRAP_TODO+=("upgrade OpenSSH for post-quantum keys")
         return 0
     fi
