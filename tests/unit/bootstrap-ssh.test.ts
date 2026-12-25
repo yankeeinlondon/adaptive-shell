@@ -92,6 +92,42 @@ SETTINGS='PubkeyAcceptedAlgorithms ssh-ed25519,ssh-mldsa44-ed25519@openssh.com'$
         expect(result.stdout).toContain('FAILED: post-quantum SSH host key')
       })
 
+      describe('with a service that runs its own OpenSSH build', () => {
+        const service = (options: string) => `
+eval "$(sed -n '/^function _pq_ssh_sshd()/,/^}/p' "$ADAPTIVE_SHELL/utils/bootstrap.sh")"
+mkdir -p "$HOME/opt/sbin"; printf '#!/bin/sh\\n' > "$HOME/opt/sbin/sshd"; chmod 755 "$HOME/opt/sbin/sshd"
+echo 'ssh-mldsa44-ed25519 NEW' > "$HOME/etc-ssh/custom.pub"; : > "$HOME/etc-ssh/custom"
+systemctl() {
+  [ "$1" = show ] || return 0
+  [ "$4" = ssh.service ] || { echo ExecStart=; return; }
+  echo "ExecStart={ path=$HOME/opt/sbin/sshd ; argv[]=$HOME/opt/sbin/sshd -D ${options} \\$SSHD_OPTS ; ignore_errors=no ; pid=1 }"
+}
+echo 'ssh-mldsa44-ed25519 NEW' > "$HOME/.ssh/id_mldsa44_ed25519.pub"
+echo "SSHD: $(_pq_ssh_sshd)"`
+
+        it.skipIf(isWindows)('accepts the host key it names', () => {
+          const result = runPqStep(`${experimental}${service('-h $HOME/etc-ssh/rsa -h $HOME/etc-ssh/custom')}
+bootstrap_step_pq_ssh`)
+          expect(result.stdout).toMatch(/SSHD: \S+\/opt\/sbin\/sshd\n/)
+          expect(result.stderr).toContain('already enabled')
+          expect(result.calls).toEqual([])
+        })
+
+        it.skipIf(isWindows)('asks for a host key when it names only others', () => {
+          const result = runPqStep(`${experimental}${service('-h $HOME/etc-ssh/rsa')}
+bootstrap_step_pq_ssh`)
+          expect(result.calls).toEqual([])
+          expect(result.stdout).toContain('TODO: add an ssh-mldsa44-ed25519 host key to the -h options')
+        })
+
+        it.skipIf(isWindows)('checks the settings that the service uses', () => {
+          const result = runPqStep(`${experimental}${service('-f /etc/custom_config')}
+rm "$ADAPTIVE_SSH_DIR"/ssh_host_*
+bootstrap_step_pq_ssh`)
+          expect(result.calls.join('\n')).toMatch(/sudo \S+\/opt\/sbin\/sshd -T -f \/etc\/custom_config/)
+        })
+      })
+
       it.each([
         ['stops', 'HostKeyAlgorithms ^ssh-mldsa44-ed25519@openssh.com', 'x.conf', false],
         ['ignores a comment', '# HostKeyAlgorithms ^ssh-mldsa44-ed25519@openssh.com', 'x.conf', true],

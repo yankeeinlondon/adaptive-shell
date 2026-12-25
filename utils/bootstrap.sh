@@ -2479,15 +2479,61 @@ function bootstrap_pq_ssh_side_channels() {
     fi
 }
 
+# _pq_ssh_sshd_command
+#
+# Prints the command line of the SSH service, starting with the path to sshd.
+# An override can run another build than the packaged one, such as one in /opt.
+# Fails when systemd does not have such a service.
+function _pq_ssh_sshd_command() {
+    has_command "systemctl" || return 1
+    local unit line
+    for unit in ssh sshd; do
+        line="$(systemctl show -p ExecStart "${unit}.service" 2> /dev/null)" || continue
+        # ExecStart={ path=/usr/sbin/sshd ; argv[]=/usr/sbin/sshd -D ; ignore_errors=no ; ... }
+        [[ "${line}" == *"argv[]="* ]] || continue
+        line="${line#*"argv[]="}"
+        line="${line%%" ;"*}"
+        if [[ "${line%% *}" == */sshd ]] && [ -x "${line%% *}" ]; then
+            printf '%s\n' "${line}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# _pq_ssh_sshd_args
+#
+# Prints the options of the SSH service that change its settings, one word per
+# line: `-h` host keys, `-f` config files and `-o` settings.
+function _pq_ssh_sshd_args() {
+    local command word option=""
+    command="$(_pq_ssh_sshd_command)" || return 0
+    while IFS= read -r word; do
+        if [ -n "${option}" ]; then
+            printf '%s\n%s\n' "${option}" "${word}"
+            option=""
+            continue
+        fi
+        case "${word}" in
+            -h | -f | -o) option="${word}" ;;
+        esac
+    done <<< "$(printf '%s' "${command}" | tr -s ' ' '\n')"
+}
+
 # _pq_ssh_sshd
 #
-# Prints the path to an SSH server the bootstrap can manage. Fails on macOS and
-# NixOS, where the OS or its configuration owns the server.
+# Prints the path to an SSH server the bootstrap can manage, preferring the one
+# its service runs. Fails on macOS and NixOS, where the OS or its configuration
+# owns the server.
 function _pq_ssh_sshd() {
     if ! is_linux || is_nixos; then
         return 1
     fi
     local candidate
+    if candidate="$(_pq_ssh_sshd_command)"; then
+        echo "${candidate%% *}"
+        return 0
+    fi
     # sshd lives in sbin, which is often missing from a regular user's PATH
     for candidate in /usr/sbin/sshd /usr/local/sbin/sshd /usr/bin/sshd; do
         if [ -x "${candidate}" ]; then
@@ -2590,9 +2636,28 @@ function _pq_ssh_can_upgrade() {
 
 # _pq_ssh_host_key
 #
-# Prints the path to the SSH server's post-quantum host key.
+# Prints the path to the SSH server's post-quantum host key. When the service
+# names its host keys itself, this is the one among them, if any.
 function _pq_ssh_host_key() {
-    echo "${ADAPTIVE_SSH_DIR:-/etc/ssh}/ssh_host_mldsa44_ed25519_key"
+    local -r default="${ADAPTIVE_SSH_DIR:-/etc/ssh}/ssh_host_mldsa44_ed25519_key"
+    local word option=""
+    while IFS= read -r word; do
+        if [ "${option}" = -h ] && _pq_ssh_key_type "${word}" > /dev/null 2>&1; then
+            echo "${word}"
+            return 0
+        fi
+        option="${word}"
+    done <<< "$(_pq_ssh_sshd_args)"
+    echo "${default}"
+}
+
+# _pq_ssh_host_key_unlisted
+#
+# Returns true when the SSH service names its host keys itself and has no
+# post-quantum key among them, so creating the default one would not help.
+function _pq_ssh_host_key_unlisted() {
+    local -r args=$'\n'"$(_pq_ssh_sshd_args)"$'\n'
+    [[ "${args}" == *$'\n-h\n'* ]] && [[ "${args}" != *$'\n-h\n'"$(_pq_ssh_host_key)"$'\n'* ]]
 }
 
 # _ssh_key_bits <key>
@@ -2829,11 +2894,21 @@ function _pq_ssh_create_key() {
 function _pq_ssh_enable_server() {
     local -r sshd="${1:?sshd path missing in call to _pq_ssh_enable_server}"
     local -r host_key="$(_pq_ssh_host_key)"
-    local settings old suffix
+    local settings old suffix word
+    local -a check=("${sshd}" -T)
+    while IFS= read -r word; do
+        [ -z "${word}" ] || check+=("${word}")
+    done <<< "$(_pq_ssh_sshd_args)"
+
+    if _pq_ssh_host_key_unlisted; then
+        logc "    - {{YELLOW}}WARN:{{RESET}} the SSH service names its host keys with {{BOLD}}-h{{RESET}}, and none has the final post-quantum type"
+        BOOTSTRAP_TODO+=("add an ssh-mldsa44-ed25519 host key to the -h options of the SSH service")
+        return 1
+    fi
 
     if _pq_ssh_experimental_key "${host_key}"; then
         # The client can be newer than the server, which then still needs this key
-        if ! settings="$(_bootstrap_privileged "${sshd}" -T)" \
+        if ! settings="$(_bootstrap_privileged "${check[@]}")" \
             || ! grep -qiE '^pubkeyacceptedalgorithms .*ssh-mldsa44-ed25519(,|$)' <<< "${settings}"; then
             logc "    - {{YELLOW}}WARN:{{RESET}} {{BOLD}}${sshd}{{RESET}} does not accept the final post-quantum key type, so its host key was kept"
             BOOTSTRAP_TODO+=("upgrade the SSH server to OpenSSH 10.6 and allow ssh-mldsa44-ed25519 in sshd_config")
@@ -2853,7 +2928,7 @@ function _pq_ssh_enable_server() {
         _bootstrap_privileged ssh-keygen -A || return 1
     fi
 
-    if ! settings="$(_bootstrap_privileged "${sshd}" -T)"; then
+    if ! settings="$(_bootstrap_privileged "${check[@]}")"; then
         logc "    - {{YELLOW}}WARN:{{RESET}} sshd rejected its configuration, so it was not reloaded"
         return 1
     fi
@@ -4609,7 +4684,7 @@ function _bootstrap_step_pq_ssh_keys() {
         old="$(_pq_ssh_archive_name "${key}")"
         retiring+=("{{BOLD}}${key##*/}{{RESET}} → ${old##*/} {{DIM}}(once the post-quantum key is in place){{RESET}}")
     done <<< "$(_pq_ssh_superseded_keys)"
-    if [ -n "${sshd}" ] && [ ! -e "$(_pq_ssh_host_key)" ]; then
+    if [ -n "${sshd}" ] && { [ ! -e "$(_pq_ssh_host_key)" ] || _pq_ssh_host_key_unlisted; }; then
         missing+=("a host key for this SSH server")
         needs_server=1
     elif [ -n "${sshd}" ] && _pq_ssh_experimental_key "$(_pq_ssh_host_key)"; then
