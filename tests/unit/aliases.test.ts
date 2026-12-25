@@ -32,7 +32,9 @@ describe('aliases.sh', () => {
   /** Sources aliases.sh with the fake eza first on PATH and runs `script`. */
   function runWithFakeEza(shell: 'bash' | 'zsh', script: string) {
     return runInShell(shell, `
-      export PATH="${fakeBinDir}:$PATH"
+      # On Windows the directory is C:\\..., whose colon would split PATH, so
+      # let the shell print its own form of it
+      export PATH="$(cd '${fakeBinDir}' && pwd):$PATH"
       source ./reports/aliases.sh
       ${script}
     `, { timeout: 10000 })
