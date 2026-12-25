@@ -54,6 +54,7 @@ echo 'ssh-mldsa44-ed25519@openssh.com OLD' | tee "$HOME/.ssh/id_mldsa44_ed25519.
       const show = `
 bootstrap_step_pq_ssh
 cd "$HOME"
+LC_ALL=C # the locale decides the order of a glob
 for f in .ssh/id_mldsa44*.pub etc-ssh/*.pub; do echo "$f=$(cat "$f")"; done`
 
       it('upgrades OpenSSH, then replaces the user and host keys', () => {
