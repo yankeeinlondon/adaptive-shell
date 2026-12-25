@@ -2138,12 +2138,42 @@ function bootstrap_step_bash() {
 
 # pq_ssh_supported
 #
-# Returns true when the active OpenSSH supports the hybrid ML-DSA-44 + Ed25519
-# key type. Early experimental builds used an incompatible key name with an
-# `@openssh.com` suffix, so only the exact final name counts.
+# Returns true when the active OpenSSH supports the final hybrid ML-DSA-44 +
+# Ed25519 key type, which arrived in OpenSSH 10.6. The experimental
+# `@openssh.com` type of 10.4 and 10.5 is not compatible with it.
 function pq_ssh_supported() {
     has_command "ssh" || return 1
     ssh -Q key 2> /dev/null | grep -Eq $'^ssh-mldsa44-ed25519\r?$'
+}
+
+# _pq_ssh_experimental_key <private key>
+#
+# Returns true when a key has the experimental type of OpenSSH 10.4 and 10.5,
+# which OpenSSH 10.6 cannot use.
+function _pq_ssh_experimental_key() {
+    local key_type
+    [ -r "${1}.pub" ] || return 1
+    read -r key_type _ < "${1}.pub" || return 1
+    [ "${key_type}" = 'ssh-mldsa44-ed25519@openssh.com' ]
+}
+
+# _pq_ssh_sshd_names_experimental
+#
+# Returns true when the SSH server's settings name the experimental key type.
+# OpenSSH 10.6 does not know that name, and sshd refuses to start on a name it
+# does not know, so upgrading would lock out a remote host.
+function _pq_ssh_sshd_names_experimental() {
+    local -r dir="${ADAPTIVE_SSH_DIR:-/etc/ssh}"
+    local file
+    local -a search=(sh -c 'grep -qsE "^[^#]*ssh-mldsa44-ed25519@openssh[.]com" "$1/sshd_config" "$1"/sshd_config.d/*.conf' sh "${dir}")
+    for file in "${dir}/sshd_config" "${dir}/sshd_config.d" "${dir}"/sshd_config.d/*.conf; do
+        # Fedora only lets root read these
+        if [ -e "${file}" ] && [ ! -r "${file}" ]; then
+            _bootstrap_privileged "${search[@]}"
+            return
+        fi
+    done
+    "${search[@]}"
 }
 
 # _PQ_SSH_TOOLS
@@ -2511,6 +2541,7 @@ function _pq_ssh_apt_upgrade() {
 # _pq_ssh_upgrade
 #
 # Upgrades OpenSSH and returns true only when the result supports the key type.
+# Returns 2 when the install worked but the package sources are still too old.
 function _pq_ssh_upgrade() {
     local mgr
     mgr="$(host_pkg_manager)" || mgr=""
@@ -2538,7 +2569,7 @@ function _pq_ssh_upgrade() {
     # The upgrade often lands behind the system's own copy, as Homebrew's
     # does behind Apple's /usr/bin on macOS
     bootstrap_pq_ssh_precedence --yes || return 1
-    pq_ssh_supported || return 1
+    pq_ssh_supported || return 2
 
     _pq_ssh_check_config ssh
 }
@@ -2755,9 +2786,26 @@ function _pq_ssh_create_key() {
 # allow the key type, and reloads it. A rejected configuration is never loaded.
 function _pq_ssh_enable_server() {
     local -r sshd="${1:?sshd path missing in call to _pq_ssh_enable_server}"
-    local settings
+    local -r host_key="$(_pq_ssh_host_key)"
+    local settings old suffix
 
-    if [ ! -e "$(_pq_ssh_host_key)" ]; then
+    if _pq_ssh_experimental_key "${host_key}"; then
+        # The client can be newer than the server, which then still needs this key
+        if ! settings="$(_bootstrap_privileged "${sshd}" -T)" \
+            || ! grep -qiE '^pubkeyacceptedalgorithms .*ssh-mldsa44-ed25519(,|$)' <<< "${settings}"; then
+            logc "    - {{YELLOW}}WARN:{{RESET}} {{BOLD}}${sshd}{{RESET}} does not accept the final post-quantum key type, so its host key was kept"
+            BOOTSTRAP_TODO+=("upgrade the SSH server to OpenSSH 10.6 and allow ssh-mldsa44-ed25519 in sshd_config")
+            return 1
+        fi
+        old="$(_pq_ssh_archive_name "${host_key}")"
+        logc "    - archiving the experimental {{BOLD}}${host_key##*/}{{RESET}} as {{BOLD}}${old##*/}{{RESET}}"
+        for suffix in "" .pub -cert.pub; do
+            [ -e "${host_key}${suffix}" ] || continue
+            _bootstrap_privileged mv "${host_key}${suffix}" "${old}${suffix}" || return 1
+        done
+    fi
+
+    if [ ! -e "${host_key}" ]; then
         logc "    - creating a post-quantum {{BOLD}}host key{{RESET}}"
         # -A only adds the host keys that do not exist yet
         _bootstrap_privileged ssh-keygen -A || return 1
@@ -2768,7 +2816,7 @@ function _pq_ssh_enable_server() {
         return 1
     fi
     if ! grep -qi '^hostkey .*mldsa44' <<< "${settings}" \
-        || ! grep -qi '^pubkeyacceptedalgorithms .*ssh-mldsa44-ed25519' <<< "${settings}"; then
+        || ! grep -qiE '^pubkeyacceptedalgorithms .*ssh-mldsa44-ed25519(,|$)' <<< "${settings}"; then
         logc "    - {{YELLOW}}WARN:{{RESET}} the settings in {{BOLD}}sshd_config{{RESET}} exclude post-quantum keys"
         BOOTSTRAP_TODO+=("allow ssh-mldsa44-ed25519 in sshd_config")
         return 1
@@ -3464,7 +3512,8 @@ function bootstrap_pq_ssh_config() {
     [ -r "${rsa}.pub" ] && [ "$(_ssh_key_bits "${rsa}")" -ge 4096 ] || return 0
 
     local use_pq=0 file staged
-    if [ -r "${HOME}/.ssh/id_mldsa44_ed25519" ] && pq_ssh_supported; then
+    if [ -r "${HOME}/.ssh/id_mldsa44_ed25519" ] && pq_ssh_supported \
+        && ! _pq_ssh_experimental_key "${HOME}/.ssh/id_mldsa44_ed25519"; then
         use_pq=1
     fi
     local -a files=() rewritten=()
@@ -3543,6 +3592,8 @@ function _pq_ssh_login_keys() {
     candidates+=(${named[@]+"${named[@]}"} "${HOME}/.ssh/id_rsa")
 
     for file in "${candidates[@]}"; do
+        # An archived post-quantum key is experimental, so this OpenSSH cannot use it
+        [[ "${file}" != "${pq}_old"* ]] || continue
         [ -n "${file}" ] && [ "${file}" != "${pq}" ] && [ -f "${file}" ] && [ -r "${file}" ] || continue
         case "${seen}" in
             *$'\n'"${file}"$'\n'*) continue ;;
@@ -3583,9 +3634,10 @@ function _pq_ssh_is_forge() {
 # _pq_ssh_new_public_keys <rsa key>
 #
 # Prints the public keys to install on hosts: the post-quantum key when this
-# OpenSSH supports it, then the RSA 4096 key.
+# OpenSSH supports it, then the RSA 4096 key. An experimental key is left out.
 function _pq_ssh_new_public_keys() {
-    if [ -r "${HOME}/.ssh/id_mldsa44_ed25519.pub" ] && pq_ssh_supported; then
+    if [ -r "${HOME}/.ssh/id_mldsa44_ed25519.pub" ] && pq_ssh_supported \
+        && ! _pq_ssh_experimental_key "${HOME}/.ssh/id_mldsa44_ed25519"; then
         cat "${HOME}/.ssh/id_mldsa44_ed25519.pub" || return 1
     fi
     cat "$1.pub"
@@ -3640,6 +3692,54 @@ function _pq_ssh_append_command() {
     cat << 'REMOTE'
 sh -c 'umask 077; f="$HOME/.ssh/authorized_keys"; mkdir -p "$HOME/.ssh" && touch "$f" || exit 1; if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f"; fi; n=0; while IFS= read -r key; do [ -n "$key" ] || continue; grep -qxF "$key" "$f" && continue; printf "%s\n" "$key" >> "$f" || exit 1; n=$((n + 1)); done; echo "adaptive-added=$n"'
 REMOTE
+}
+
+# _pq_ssh_windows_append_command
+#
+# Encode the script for both cmd.exe and PowerShell login shells. Read only
+# public keys from stdin and preserve the existing OpenSSH file permissions.
+function _pq_ssh_windows_append_command() {
+    has_command iconv && has_command base64 || return 1
+    local encoded
+    encoded="$(set -o pipefail
+        iconv -f UTF-8 -t UTF-16LE << 'REMOTE' | base64 | tr -d '\r\n'
+$ErrorActionPreference = 'Stop'
+try {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    if ($identity.Groups.Value -contains 'S-1-5-32-544') {
+        $file = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
+    } else {
+        $file = Join-Path $env:USERPROFILE '.ssh\authorized_keys'
+    }
+    if (!(Test-Path -LiteralPath $file -PathType Leaf)) {
+        throw "Expected an existing OpenSSH key file at $file. Check AuthorizedKeysFile in sshd_config."
+    }
+    $existing = [IO.File]::ReadAllText($file)
+    $keys = [Console]::In.ReadToEnd() -split '\r?\n'
+    $new = @()
+    foreach ($key in $keys) {
+        if (!$key) { continue }
+        if (!($key -cmatch '^(ssh-rsa|ssh-mldsa44-ed25519) ([A-Za-z0-9+/]+=*)( |$)')) {
+            throw 'Unexpected SSH public key format'
+        }
+        $blob = [regex]::Escape($Matches[2])
+        if ($existing -cnotmatch "(?m)^[^#\r\n]*[ \t]$blob([ \t]|\r?$)") {
+            $new += $key
+        }
+    }
+    if ($new.Count) {
+        $text = ($new -join [Environment]::NewLine) + [Environment]::NewLine
+        if ($existing.Length -and !$existing.EndsWith("`n")) { $text = [Environment]::NewLine + $text }
+        [IO.File]::AppendAllText($file, $text, [Text.UTF8Encoding]::new($false))
+    }
+    Write-Output "adaptive-added=$($new.Count)"
+} catch {
+    [Console]::Error.WriteLine($_.Exception.Message)
+    exit 1
+}
+REMOTE
+    )" || return 1
+    printf 'powershell.exe -NoProfile -NonInteractive -EncodedCommand %s\n' "${encoded}"
 }
 
 # _pq_ssh_login <alias> <key> <algorithms> <debug log> [command...]
@@ -3706,7 +3806,7 @@ function _pq_ssh_works() (
 #
 # - `accepted` when the server accepts the key, even if a passphrase keeps this
 #   check from finishing the login
-# - `unreachable` when no connection could be made
+# - `error: <diagnostic>` when SSH fails before authentication
 # - `refused` for anything else
 function _pq_ssh_probe() (
     local info fingerprint debug_log
@@ -3724,54 +3824,97 @@ function _pq_ssh_probe() (
             for (i = 1; i <= NF; i++) if ($i == fingerprint) accepted = 1
         }
         /^ssh: connect to host / || /^ssh: Could not resolve hostname / ||
-        /^Connection (closed|reset|timed out)/ || /^Connection to .* timed out/ { unreachable = 1 }
+        /^Connection (closed|reset|timed out)/ || /^Connection to .* timed out/ ||
+        /^Host key verification failed/ || /^Unable to negotiate with / || /^kex_exchange_identification:/ {
+            if (!diagnostic) diagnostic = $0
+        }
+        /^debug1: Remote protocol version .*remote software version OpenSSH_for_Windows/ { windows = 1 }
         /^debug1: Authentications that can continue:/ { reached = 1 }
-        END { print accepted ? "accepted" : (unreachable && !reached ? "unreachable" : "refused") }
+        END {
+            if (accepted) print "accepted"
+            else if (diagnostic && !reached) print "error: " diagnostic
+            else print windows ? "windows" : "refused"
+        }
     ' "${debug_log}"
 )
+
+# _pq_ssh_key_type <private key>
+#
+# Prints the key's type for authentication probes. Fails for anything but the
+# final post-quantum type.
+function _pq_ssh_key_type() {
+    local key_type
+    read -r key_type _ < "${1}.pub" || return 1
+    case "${key_type}" in
+        ssh-mldsa44-ed25519) echo "${key_type}" ;;
+        *) return 1 ;;
+    esac
+}
 
 # _pq_ssh_check_host <alias> <rsa key> <forge: 0|1>
 #
 # Prints the best new key a host accepts today (`pq` or `rsa`), `none`, or
-# `unreachable`. Git hosting services are only asked about the RSA key.
+# `windows` for a pending Windows host, or the SSH error. Git hosting services are only asked about the RSA key.
 function _pq_ssh_check_host() {
     local -r alias="${1}" rsa="${2}" pq="${HOME}/.ssh/id_mldsa44_ed25519"
-    local status
-    if [ "${3}" -eq 0 ] && [ -r "${pq}" ] && [ -r "${pq}.pub" ] && pq_ssh_supported; then
-        status="$(BOOTSTRAP_SSH_BATCH=1 _pq_ssh_probe "${alias}" "${pq}" "ssh-mldsa44-ed25519")"
+    local status key_type
+    if [ "${3}" -eq 0 ] && [ -r "${pq}" ] && [ -r "${pq}.pub" ] && pq_ssh_supported \
+        && key_type="$(_pq_ssh_key_type "${pq}")"; then
+        status="$(BOOTSTRAP_SSH_BATCH=1 _pq_ssh_probe "${alias}" "${pq}" "${key_type}")"
         case "${status}" in
             accepted) echo "pq"; return 0 ;;
-            unreachable) echo "unreachable"; return 0 ;;
+            error:*) echo "${status}"; return 0 ;;
         esac
     fi
     status="$(BOOTSTRAP_SSH_BATCH=1 _pq_ssh_probe "${alias}" "${rsa}" "rsa-sha2-512,rsa-sha2-256")"
     case "${status}" in
         accepted) echo "rsa" ;;
-        unreachable) echo "unreachable" ;;
+        error:*) echo "${status}" ;;
+        windows) echo "windows" ;;
         *) echo "none" ;;
     esac
 }
 
-# _pq_ssh_update_host <alias> <new RSA key> <login key>...
+# _pq_ssh_update_host <alias> <new RSA key> <probe result> <login key>...
 #
 # Adds the new public keys to a host's authorized_keys by logging in with the
 # first earlier key the host accepts, then verifies both new identities
 # independently.
 function _pq_ssh_update_host() {
     local -r alias="${1}" rsa="${2}"
-    shift 2
-    local keys key output errors rc added=0 pq_verified=0
-    keys="$(_pq_ssh_new_public_keys "${rsa}")" || { echo "failed"; return 0; }
+    local -r probe="${3}"
+    shift 3
+    local keys key output errors rc added=0 pq_verified=0 command destination
+    if [ "${probe}" = windows ]; then
+        command="$(_pq_ssh_windows_append_command)" || { echo "could not encode the Windows SSH command (requires iconv and base64)"; return 0; }
+        destination="Windows OpenSSH authorized keys"
+    else
+        command="$(_pq_ssh_append_command)"
+        destination="~/.ssh/authorized_keys"
+    fi
+    keys="$(_pq_ssh_new_public_keys "${rsa}")" || { echo "could not read local SSH public keys"; return 0; }
     errors="$(mktemp)" || errors=/dev/null
     for key in "$@"; do
         rc=0
-        output="$(_pq_ssh_login "${alias}" "${key}" "" "" "$(_pq_ssh_append_command)" 2> "${errors}" <<< "${keys}")" || rc=$?
+        output="$(_pq_ssh_login "${alias}" "${key}" "" "" "${command}" 2> "${errors}" <<< "${keys}")" || rc=$?
         if [ "${rc}" -eq 255 ] && grep -q 'Permission denied' "${errors}" 2> /dev/null; then
             continue
         fi
         if [ "${rc}" -ne 0 ] || [[ "${output}" != *adaptive-added=* ]]; then
-            [ "${errors}" = /dev/null ] || rm -f "${errors}"
-            echo "failed"
+            if [ "${rc}" -eq 255 ]; then
+                echo "SSH connection or login failed (exit 255)"
+            elif [ "${rc}" -ne 0 ]; then
+                echo "remote command to add keys to ${destination} failed (exit ${rc})"
+            else
+                echo "remote command did not confirm the update to ${destination}"
+            fi
+            if [ "${errors}" != /dev/null ]; then
+                if [ -s "${errors}" ]; then
+                    printf '    - %s (SSH output)\n' "${alias}" >&2
+                    cat "${errors}" >&2
+                fi
+                rm -f "${errors}"
+            fi
             return 0
         fi
         added=1
@@ -3783,8 +3926,11 @@ function _pq_ssh_update_host() {
         return 0
     fi
 
-    if [ -r "${HOME}/.ssh/id_mldsa44_ed25519" ] && pq_ssh_supported \
-        && _pq_ssh_works "${alias}" "${HOME}/.ssh/id_mldsa44_ed25519" "ssh-mldsa44-ed25519"; then
+    local -r pq="${HOME}/.ssh/id_mldsa44_ed25519"
+    local key_type
+    if [ -r "${pq}" ] && [ -r "${pq}.pub" ] && pq_ssh_supported \
+        && key_type="$(_pq_ssh_key_type "${pq}")" \
+        && _pq_ssh_works "${alias}" "${pq}" "${key_type}"; then
         pq_verified=1
     fi
     if _pq_ssh_works "${alias}" "${rsa}" "rsa-sha2-512,rsa-sha2-256"; then
@@ -3796,7 +3942,7 @@ function _pq_ssh_update_host() {
     elif [ "${pq_verified}" -eq 1 ]; then
         echo "pq-only"
     else
-        echo "failed"
+        echo "remote update completed, but SSH could not verify login with any new key"
     fi
 }
 
@@ -3893,16 +4039,16 @@ function bootstrap_pq_ssh_hosts() {
     wait
 
     local status
-    local -a pending=() labels=() manual=() forges=() unreachable=() refused=() login_keys=()
+    local -a probes=() pending=() labels=() manual=() forges=() refused=() login_keys=()
     i=0
     while [ "${i}" -lt "${#hosts[@]}" ]; do
         alias="${hosts[${i}]}"
         status="$(cat "${checks}/${i}")"
         case "${status}" in
             pq) logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: accepts your post-quantum key" ;;
-            unreachable)
-                logc "    - {{YELLOW}}WARN:{{RESET}} {{BOLD}}${alias}{{RESET}}: could not be reached"
-                unreachable+=("${alias}")
+            error:*)
+                logc "    - {{YELLOW}}WARN:{{RESET}} {{BOLD}}${alias}{{RESET}}: SSH key check failed (${status#error: })"
+                BOOTSTRAP_TODO+=("retry the SSH key check for ${alias} with adaptive_bootstrap (${status#error: })")
                 ;;
             *)
                 if [ "${is_forge[${i}]}" -eq 1 ]; then
@@ -3912,16 +4058,19 @@ function bootstrap_pq_ssh_hosts() {
                         logc "    - {{BOLD}}${alias}{{RESET}}: {{DIM}}does not accept your RSA 4096 key yet{{RESET}}"
                         forges+=("${alias}")
                     fi
-                elif [ "${status}" = rsa ] && { ! pq_ssh_supported || [ ! -r "${HOME}/.ssh/id_mldsa44_ed25519.pub" ]; }; then
+                elif [ "${status}" = rsa ] && { ! pq_ssh_supported || ! _pq_ssh_key_type "${HOME}/.ssh/id_mldsa44_ed25519" > /dev/null 2>&1; }; then
                     logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: accepts your RSA 4096 key"
                 elif [ "${status}" = rsa ] && _pq_ssh_host_rsa_only "${alias}" "${keys_id}"; then
                     logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: accepts your RSA 4096 key {{DIM}}(it has the post-quantum key, but its OpenSSH does not accept it){{RESET}}"
                 else
                     # The key that already works is the best way in
                     [ "${status}" != rsa ] || logins[i]="${rsa}"$'\n'"${logins[${i}]}"
+                    probes[i]="${status}"
                     pending+=("${i}")
                     if [ "${status}" = rsa ]; then
                         labels+=("{{BOLD}}${alias}{{RESET}} {{DIM}}(${targets[${i}]}; only accepts your RSA 4096 key){{RESET}}")
+                    elif [ "${status}" = windows ]; then
+                        labels+=("{{BOLD}}${alias}{{RESET}} {{DIM}}(${targets[${i}]}; Windows administrators share administrators_authorized_keys){{RESET}}")
                     else
                         labels+=("{{BOLD}}${alias}{{RESET}} {{DIM}}(${targets[${i}]}){{RESET}}")
                     fi
@@ -3932,9 +4081,6 @@ function bootstrap_pq_ssh_hosts() {
     done
     rm -rf "${checks}"
 
-    if [ "${#unreachable[@]}" -gt 0 ]; then
-        BOOTSTRAP_TODO+=("run adaptive_bootstrap again once $(_bootstrap_join "${unreachable[@]}") can be reached")
-    fi
     if [ "${#forges[@]}" -gt 0 ]; then
         logc "    - add {{BOLD}}${rsa}.pub{{RESET}} in the web settings of $(_bootstrap_join "${forges[@]}")"
         BOOTSTRAP_TODO+=("add ~${rsa#"${HOME}"}.pub to $(_bootstrap_join "${forges[@]}")")
@@ -3961,7 +4107,7 @@ function bootstrap_pq_ssh_hosts() {
         while IFS= read -r key; do
             [ -z "${key}" ] || login_keys+=("${key}")
         done <<< "${logins[${i}]}"
-        result="$(_pq_ssh_update_host "${alias}" "${rsa}" ${login_keys[@]+"${login_keys[@]}"})"
+        result="$(_pq_ssh_update_host "${alias}" "${rsa}" "${probes[i]}" ${login_keys[@]+"${login_keys[@]}"})"
         case "${result}" in
             pq) logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: post-quantum and RSA 4096 keys verified" ;;
             pq-only)
@@ -3976,7 +4122,8 @@ function bootstrap_pq_ssh_hosts() {
                 refused+=("${alias}")
                 ;;
             *)
-                logc "    - {{YELLOW}}WARN:{{RESET}} could not update {{BOLD}}${alias}{{RESET}}"
+                logc "    - {{YELLOW}}WARN:{{RESET}} {{BOLD}}${alias}{{RESET}}: ${result}"
+                BOOTSTRAP_FAILED+=("${alias}: ${result}")
                 manual+=("${alias}"$'\t'"${targets[${i}]}")
                 ;;
         esac
@@ -3988,7 +4135,6 @@ function bootstrap_pq_ssh_hosts() {
     if [ "${#manual[@]}" -gt 0 ]; then
         _pq_ssh_write_prompt "${rsa}" "${manual[@]}" || true
         logc "    - give an AI agent the prompt in {{BOLD}}$(_pq_ssh_prompt_file){{RESET}} to finish the rest"
-        BOOTSTRAP_FAILED+=("SSH key update on ${#manual[@]} host(s)")
         BOOTSTRAP_TODO+=("finish the SSH key update with the prompt in $(_pq_ssh_prompt_file)")
     fi
 }
@@ -4029,7 +4175,7 @@ function bootstrap_pq_ssh_proxmox() {
         if [ "${key##*/}" = id_rsa ]; then
             [ "$(_ssh_key_bits "${key}")" -ge 4096 ] || continue
         else
-            pq_ssh_supported || continue
+            pq_ssh_supported && ! _pq_ssh_experimental_key "${key}" || continue
         fi
         IFS= read -r line < "${key}.pub" || [ -n "${line}" ] || continue
         _pq_ssh_key_listed "${line}" "${file}" && continue
@@ -4084,7 +4230,8 @@ function _pq_ssh_classic_authorized_keys() {
             owner = ""
             for (j = i + 2; j <= NF; j++) owner = owner (owner == "" ? "" : " ") $j
             if (owner == "") owner = "unnamed key on line " NR
-            if (type ~ /mldsa/) { pq[owner] = 1; next }
+            if (type == "ssh-mldsa44-ed25519@openssh.com") type = "experimental post-quantum"
+            else if (type ~ /mldsa/) { pq[owner] = 1; next }
             if (type == "ssh-rsa") {
                 # An RSA 4096 public key is 535 bytes, or 716 characters, and a 3072-bit one is 544
                 if (length($(i + 1)) >= 700) type = "RSA 4096"
@@ -4173,6 +4320,7 @@ function _bootstrap_step_pq_ssh_keys() {
     local -r staged_dir="$(_pq_ssh_staged_rsa_dir)"
     local -a missing=() retiring=() superseded=()
     local sshd="" needs_upgrade=0 needs_server=0 needs_user_key=0 needs_rsa_key=0 key old rsa_old="" archived=0
+    local user_key_experimental=0 upgrade_status=0
     if is_linux; then
         sshd="$(_pq_ssh_sshd)" || sshd=""
     fi
@@ -4182,11 +4330,17 @@ function _bootstrap_step_pq_ssh_keys() {
 
     if ! pq_ssh_supported; then
         needs_upgrade=1
-        missing+=("an OpenSSH version that supports these keys")
+        missing+=("OpenSSH 10.6 or newer, the first with the final post-quantum key type")
     fi
     if [ ! -e "${user_key}" ]; then
         needs_user_key=1
         missing+=("a post-quantum key for logging in to other hosts")
+    elif _pq_ssh_experimental_key "${user_key}"; then
+        needs_user_key=1
+        user_key_experimental=1
+        missing+=("a post-quantum key to replace your experimental one, which OpenSSH 10.6 cannot use")
+        old="$(_pq_ssh_archive_name "${user_key}")"
+        retiring+=("{{BOLD}}${user_key##*/}{{RESET}} → ${old##*/} {{DIM}}(once OpenSSH 10.6 is installed){{RESET}}")
     fi
     if [ ! -e "${rsa_key}" ]; then
         needs_rsa_key=1
@@ -4205,6 +4359,9 @@ function _bootstrap_step_pq_ssh_keys() {
     done <<< "$(_pq_ssh_superseded_keys)"
     if [ -n "${sshd}" ] && [ ! -e "$(_pq_ssh_host_key)" ]; then
         missing+=("a host key for this SSH server")
+        needs_server=1
+    elif [ -n "${sshd}" ] && _pq_ssh_experimental_key "$(_pq_ssh_host_key)"; then
+        missing+=("a host key to replace this SSH server's experimental one")
         needs_server=1
     fi
     # An upgraded server also needs its settings checked and reloading
@@ -4239,6 +4396,11 @@ function _bootstrap_step_pq_ssh_keys() {
         BOOTSTRAP_TODO+=("upgrade OpenSSH for post-quantum keys")
         return 0
     fi
+    if [ "${needs_upgrade}" -eq 1 ] && [ -n "${sshd}" ] && _pq_ssh_sshd_names_experimental; then
+        logc "    - {{YELLOW}}WARN:{{RESET}} this server's settings name {{BOLD}}ssh-mldsa44-ed25519@openssh.com{{RESET}}, which would stop sshd from starting after the upgrade"
+        BOOTSTRAP_TODO+=("remove ssh-mldsa44-ed25519@openssh.com from sshd_config, then rerun adaptive_bootstrap to upgrade OpenSSH")
+        return 0
+    fi
     local question="Enable post-quantum SSH keys (ML-DSA-44 + Ed25519), with an RSA 4096 fallback?"
     if [ "${#missing[@]}" -eq 0 ]; then
         question="Archive the SSH keys that your post-quantum key replaces?"
@@ -4252,8 +4414,15 @@ function _bootstrap_step_pq_ssh_keys() {
     fi
 
     if [ "${needs_upgrade}" -eq 1 ]; then
-        if ! _pq_ssh_upgrade; then
-            logc "    - {{YELLOW}}WARN:{{RESET}} could not get an OpenSSH version that supports post-quantum keys"
+        _pq_ssh_upgrade || upgrade_status=$?
+        if [ "${upgrade_status}" -eq 2 ]; then
+            # Not a failure: the later steps still set up the RSA key on hosts
+            logc "    - this host's package sources do not offer {{BOLD}}OpenSSH 10.6{{RESET}} yet, so it stays on the RSA 4096 key"
+            BOOTSTRAP_TODO+=("rerun adaptive_bootstrap for post-quantum SSH once this host's package sources offer OpenSSH 10.6")
+            _ssh_protect_private_keys
+            return 0
+        elif [ "${upgrade_status}" -ne 0 ]; then
+            logc "    - {{YELLOW}}WARN:{{RESET}} could not upgrade OpenSSH for post-quantum keys"
             BOOTSTRAP_FAILED+=("post-quantum SSH")
             _ssh_protect_private_keys
             return 1
@@ -4269,13 +4438,16 @@ function _bootstrap_step_pq_ssh_keys() {
         fi
     fi
 
+    if [ "${user_key_experimental}" -eq 1 ]; then
+        _pq_ssh_archive_key "${user_key}" || needs_user_key=0
+    fi
     if [ "${needs_user_key}" -eq 1 ] && _pq_ssh_create_key "post-quantum SSH key" "${user_key}" -t mldsa44-ed25519; then
         BOOTSTRAP_TODO+=("add ${user_key}.pub to the hosts that support it")
     fi
 
     # An elliptic-curve key is only retired once its replacement can be used
     if [ "${#superseded[@]}" -gt 0 ]; then
-        if [ -e "${user_key}" ] && pq_ssh_supported; then
+        if [ -e "${user_key}" ] && pq_ssh_supported && ! _pq_ssh_experimental_key "${user_key}"; then
             for key in "${superseded[@]}"; do
                 _pq_ssh_archive_key "${key}" && archived=1
             done

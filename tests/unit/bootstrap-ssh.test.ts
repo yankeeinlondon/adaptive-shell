@@ -35,6 +35,75 @@ describe('bootstrap.sh', () => {
       expect(result.calls).toEqual([expect.stringContaining('ssh-keygen -t mldsa44-ed25519')])
     })
 
+    describe('experimental keys from OpenSSH 10.4 and 10.5', () => {
+      const experimental = `
+_bootstrap_exec() {
+  recording__bootstrap_exec "$@" || return
+  case "$*" in
+    *'sshd -T') printf '%s\\n' "$SETTINGS" ;;
+    *'apt-get install'*) [ -n "\${STILL_OLD:-}" ] || SUPPORTED=1 ;;
+    'sudo mv '*) shift; "$@" ;;
+    'mv '*) "$@" ;;
+    'sudo ssh-keygen -A') echo 'ssh-mldsa44-ed25519 NEW' | tee "$ADAPTIVE_SSH_DIR/ssh_host_mldsa44_ed25519_key" > "$ADAPTIVE_SSH_DIR/ssh_host_mldsa44_ed25519_key.pub" ;;
+    'ssh-keygen -t mldsa44-ed25519'*) echo new > "\${!#}"; echo 'ssh-mldsa44-ed25519 NEW' > "\${!#}.pub" ;;
+  esac
+}
+user_key; host_key
+echo 'ssh-mldsa44-ed25519@openssh.com OLD' | tee "$HOME/.ssh/id_mldsa44_ed25519.pub" > "$ADAPTIVE_SSH_DIR/ssh_host_mldsa44_ed25519_key.pub"
+`
+      const show = `
+bootstrap_step_pq_ssh
+cd "$HOME"
+for f in .ssh/id_mldsa44*.pub etc-ssh/*.pub; do echo "$f=$(cat "$f")"; done`
+
+      it('upgrades OpenSSH, then replaces the user and host keys', () => {
+        const result = runPqStep(`SUPPORTED=0${experimental}${show}`)
+        const joined = result.calls.join('\n')
+        expect(joined.indexOf('apt-get install')).toBeGreaterThan(-1)
+        expect(joined.indexOf('apt-get install')).toBeLessThan(joined.indexOf('mv '))
+        expect(joined).toContain('reload-or-restart')
+        expect(result.stdout).toContain(`.ssh/id_mldsa44_ed25519.pub=ssh-mldsa44-ed25519 NEW
+.ssh/id_mldsa44_ed25519_old.pub=ssh-mldsa44-ed25519@openssh.com OLD
+etc-ssh/ssh_host_mldsa44_ed25519_key.pub=ssh-mldsa44-ed25519 NEW
+etc-ssh/ssh_host_mldsa44_ed25519_key_old.pub=ssh-mldsa44-ed25519@openssh.com OLD
+`)
+        expect(result.stdout).toContain('FAILED: \n')
+      })
+
+      it('replaces the keys when OpenSSH was already upgraded', () => {
+        const result = runPqStep(`${experimental}${show}`)
+        expect(result.calls.join('\n')).not.toContain('apt-get')
+        expect(result.stdout).toContain('id_mldsa44_ed25519.pub=ssh-mldsa44-ed25519 NEW')
+      })
+
+      it('keeps the keys when no new enough OpenSSH is available', () => {
+        const result = runPqStep(`STILL_OLD=1; SUPPORTED=0${experimental}${show}`)
+        expect(result.calls.join('\n')).not.toMatch(/mv |ssh-keygen/)
+        expect(result.stdout).toContain('id_mldsa44_ed25519.pub=ssh-mldsa44-ed25519@openssh.com OLD')
+        expect(result.stdout).toContain('TODO: rerun adaptive_bootstrap for post-quantum SSH once')
+      })
+
+      it('keeps the host key of a server older than the client', () => {
+        const result = runPqStep(`${experimental}
+SETTINGS='PubkeyAcceptedAlgorithms ssh-ed25519,ssh-mldsa44-ed25519@openssh.com'${show}`)
+        expect(result.calls.join('\n')).not.toMatch(/sudo mv|systemctl/)
+        expect(result.stdout).toContain('ssh_host_mldsa44_ed25519_key.pub=ssh-mldsa44-ed25519@openssh.com OLD')
+        expect(result.stdout).toContain('FAILED: post-quantum SSH host key')
+      })
+
+      it.each([
+        ['stops', 'HostKeyAlgorithms ^ssh-mldsa44-ed25519@openssh.com', 'x.conf', false],
+        ['ignores a comment', '# HostKeyAlgorithms ^ssh-mldsa44-ed25519@openssh.com', 'x.conf', true],
+        ['ignores an inactive file', 'HostKeyAlgorithms ^ssh-mldsa44-ed25519@openssh.com', 'x.conf.105', true]
+      ])('%s when sshd settings name the experimental type', (_, line, file, upgrades) => {
+        const result = runPqStep(`SUPPORTED=0${experimental}
+mkdir "$ADAPTIVE_SSH_DIR/sshd_config.d"; echo '${line}' > "$ADAPTIVE_SSH_DIR/sshd_config.d/${file}"
+bootstrap_step_pq_ssh`)
+        expect(result.calls.some(call => call.includes('apt-get install'))).toBe(upgrades)
+        expect(result.stdout.includes('TODO: remove ssh-mldsa44-ed25519@openssh.com')).toBe(!upgrades)
+      })
+    })
+
     it('upgrades from backports on Debian 13', () => {
       const result = runPqStep('trixie; user_key; host_key; SUPPORTED=0; bootstrap_step_pq_ssh')
       expect(result.calls).toEqual([
@@ -62,6 +131,26 @@ describe('bootstrap.sh', () => {
 
     it('stops before creating keys when the upgrade is still too old', () => {
       const result = runPqStep('STILL_OLD=1; SUPPORTED=0; bootstrap_step_pq_ssh')
+      expect(result.calls.join('\n')).not.toContain('ssh-keygen')
+      expect(result.stdout).toContain('FAILED: \n')
+    })
+
+    it('still registers the RSA key on hosts when OpenSSH 10.6 is not packaged', () => {
+      const result = runPqStep(`${hosts}
+eval "remote_$(declare -f _bootstrap_exec)"
+_bootstrap_exec() { if [ "$1" = ssh ]; then remote__bootstrap_exec "$@"; else recording__bootstrap_exec "$@"; fi; }
+SUPPORTED=0
+host home 10.0.0.2 '~/.ssh/id_rsa'
+remote home 'ssh-rsa OLD\\n'
+bootstrap_step_pq_ssh; echo "CODE: $?"
+show home`)
+      expect(result.stdout).toContain('CODE: 0\n== home\nssh-rsa OLD\nssh-rsa NEW\n')
+      expect(result.stdout).toContain('FAILED: \n')
+      expect(result.stdout).toContain('once this host')
+    })
+
+    it('reports a failed OpenSSH install', () => {
+      const result = runPqStep('SUPPORTED=0; bootstrap_step_pq_ssh', { failingCalls: ['apt-get install'] })
       expect(result.calls.join('\n')).not.toContain('ssh-keygen')
       expect(result.stdout).toContain('FAILED: post-quantum SSH\n')
     })
@@ -179,7 +268,7 @@ touch "$HOME/.ssh/adaptive-rsa-4096/notes"${showKeys} 2> /dev/null`)
     })
 
     it('still creates the RSA key when the OpenSSH upgrade fails', () => {
-      const result = runPqStep('STILL_OLD=1; SUPPORTED=0; bootstrap_step_pq_ssh', { rsa: false })
+      const result = runPqStep('SUPPORTED=0; bootstrap_step_pq_ssh', { rsa: false, failingCalls: ['apt-get install'] })
       expect(result.calls.filter(call => call.startsWith('ssh-keygen'))).toEqual([expect.stringContaining('-t rsa -b 4096')])
       expect(result.stdout).toContain('FAILED: post-quantum SSH\n')
     })
@@ -311,6 +400,7 @@ bootstrap_step_pq_ssh`)
     it.each([
       ['ssh-mldsa44-ed25519', 0],
       ['ssh-mldsa44-ed25519@openssh.com', 1],
+      ['ssh-mldsa44-ed25519-cert-v01@openssh.com', 1],
       ['ssh-ed25519', 1]
     ])('detects support from the key type %s', (type, code) => {
       const result = runPqStep(`ssh() { echo ${type}; }; real_pq_ssh_supported; echo "CODE: $?"`)

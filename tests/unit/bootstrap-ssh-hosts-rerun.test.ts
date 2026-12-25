@@ -19,7 +19,7 @@ bootstrap_pq_ssh_hosts`)
         expect(second).toContain('add ~/.ssh/id_rsa.pub to gh')
         expect(report).toMatch(/home\S*: accepts your post-quantum key/)
         expect(report).toMatch(/legacy\S*: accepts your RSA 4096 key .*its OpenSSH does not accept it/)
-        expect(report).toMatch(/gone\S*: could not be reached/)
+        expect(report).toMatch(/gone\S*: SSH key check failed/)
       })
 
       it('notices a host that stopped accepting the keys', () => {
