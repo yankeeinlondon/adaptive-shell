@@ -231,6 +231,14 @@ KEYS`
         expect(result.stdout).toContain('TODO: \n')
       })
 
+      it('follows quoted, unquoted and glob includes', () => {
+        const result = runPqStep(`mkdir -p "$HOME/.ssh/my hosts" "$HOME/.ssh/conf.d"
+touch "$HOME/.ssh/my hosts/a" "$HOME/.ssh/my hosts/b" "$HOME/.ssh/conf.d/c" "$HOME/.ssh/plain" "$HOME/.ssh/last"
+printf 'Include "~/.ssh/my hosts/*" conf.d/* "%s"\\nInclude = last\\nInclude "unterminated\\n' "$HOME/.ssh/plain" > "$HOME/.ssh/config"
+_pq_ssh_config_files | sed "s|$HOME/.ssh/||"`)
+        expect(result.stdout).toContain('config\nmy hosts/a\nmy hosts/b\nconf.d/c\nplain\nlast\n')
+      })
+
       it('does not count an experimental post-quantum key', () => {
         const result = runPqStep(`mkdir -p "$HOME/.ssh"; echo 'ssh-mldsa44-ed25519@openssh.com DDDD ken@laptop' > "$HOME/.ssh/authorized_keys"; bootstrap_pq_ssh_authorized_keys`)
         expect(result.stderr).toContain('experimental post-quantum')

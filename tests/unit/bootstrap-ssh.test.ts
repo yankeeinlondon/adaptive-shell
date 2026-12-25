@@ -273,7 +273,7 @@ touch "$HOME/.ssh/adaptive-rsa-4096/notes"${showKeys} 2> /dev/null`)
       expect(result.stdout).toContain('FAILED: post-quantum SSH\n')
     })
 
-    describe('private key permissions', () => {
+    describe('file permissions', () => {
       const setup = `
 _bootstrap_exec() { [ "$1" != chmod ] || "$@"; }
 user_key; host_key
@@ -293,7 +293,7 @@ for f in *; do [ -n "$(find "$f" -perm 400)" ] && echo "400: $f"; done
       it('leaves modes alone on Windows, where Git Bash cannot store them', () => {
         const result = runPqStep(`${setup}; bootstrap_step_pq_ssh`, { host: 'windows' })
         expect(result.stderr).not.toContain('mode 400')
-        expect(result.stdout).not.toContain('private SSH key permissions')
+        expect(result.stdout).not.toContain('SSH file permissions')
       })
 
       it.skipIf(isWindows)('protects private keys and nothing else', () => {
@@ -313,9 +313,34 @@ for f in *; do [ -n "$(find "$f" -perm 400)" ] && echo "400: $f"; done
         expect(result.stderr).not.toContain('mode 400')
       })
 
-      it('changes no permissions when declined', () => {
+      it.skipIf(isWindows)('protects files even when setup is declined', () => {
         const result = runPqStep(`${setup}; rm id_rsa; confirm() { return 1; }; bootstrap_step_pq_ssh${show}`)
-        expect(result.stdout).not.toContain('400: id_')
+        expect(result.stdout).toContain('400: id_mldsa44_ed25519\n')
+      })
+
+      it.skipIf(isWindows)('sets the config, its includes and the key lists to 600', () => {
+        const result = runPqStep(`${setup}
+mkdir conf.d
+printf 'Include conf.d/*\\nInclude %s\\n' "$HOME/outside" > config
+touch conf.d/work authorized_keys known_hosts notes "$HOME/outside" "$HOME/shared"
+ln -s "$HOME/shared" authorized_keys2
+chmod 664 config conf.d/work authorized_keys notes id_rsa.pub "$HOME/outside" "$HOME/shared"
+chmod 400 known_hosts
+_ssh_protect_files
+find . "$HOME/outside" "$HOME/shared" -type f -perm 600 | sort | sed 's/^/600: /'
+find . "$HOME/outside" "$HOME/shared" -type f -perm 664 | sed "s|$HOME/||;s/^/664: /" | sort
+_ssh_protect_files`)
+        expect(result.stdout).toContain('600: ./authorized_keys\n600: ./conf.d/work\n600: ./config\n664: ./id_rsa.pub\n664: ./notes\n664: outside\n664: shared\n')
+        expect(result.stderr.match(/mode 600/g)).toHaveLength(1)
+      })
+
+      it.skipIf(isWindows)('repairs a config that ssh rejects before reading it', () => {
+        const result = runPqStep(`${setup}
+chmod 666 config
+ssh() { [ -z "$(find "$HOME/.ssh/config" -perm 666)" ] || { echo 'Bad owner or permissions' >&2; return 255; }; }
+bootstrap_step_pq_ssh`)
+        expect(result.stderr).not.toContain('Bad owner')
+        expect(result.stdout).toContain('FAILED: \n')
       })
     })
 
@@ -369,6 +394,7 @@ bootstrap_step_pq_ssh`, { host: 'mac' })
 printf 'Include "%s"\\n' "$HOME/.ssh/extra.conf" > "$HOME/.ssh/config"
 echo 'ssh-mldsa44-ed25519 AAAA' > "$HOME/.ssh/extra.conf"
 ssh() { command ssh -F "$HOME/.ssh/config" "$@"; }
+_bootstrap_exec() { if [ "$1" = chmod ]; then "$@"; else recording__bootstrap_exec "$@"; fi; }
 bootstrap_step_pq_ssh`)
       expect(result.stderr).toMatch(/extra\.conf: line 1: Bad configuration option: ssh-mldsa44-ed25519/)
       expect(result.stdout).toContain('FAILED: SSH client configuration')

@@ -2721,34 +2721,76 @@ function _pq_ssh_create_rsa_key() {
     BOOTSTRAP_TODO+=("add ${key}.pub to hosts without post-quantum support, like GitHub")
 }
 
-# _ssh_protect_private_keys
+# _ssh_is_private_key <file>
 #
-# Makes every private key in ~/.ssh readable only by its owner (mode 400). Keys
-# are recognized by content, so renamed keys count and config files do not.
-# Symlinks and files owned by someone else are left alone.
-function _ssh_protect_private_keys() {
+# Returns true when a file's content is a private key, whatever its name.
+function _ssh_is_private_key() {
+    head -n 1 "${1}" 2> /dev/null | grep -q -- '^-----BEGIN .*PRIVATE KEY-----'
+}
+
+# _ssh_private_files
+#
+# Prints the files in ~/.ssh, other than keys, that only their owner should
+# read or write: the client config with the files it includes from there, and
+# the lists of keys and hosts.
+function _ssh_private_files() {
+    local -r dir="${HOME}/.ssh"
+    local file
+    for file in authorized_keys authorized_keys2 known_hosts known_hosts2 known_hosts.old environment; do
+        printf '%s\n' "${dir}/${file}"
+    done
+    while IFS= read -r file; do
+        case "${file}" in
+            *.pub | */../*) ;;
+            "${dir}/"*) printf '%s\n' "${file}" ;;
+        esac
+    done < <(_pq_ssh_config_files)
+}
+
+# _ssh_protect_files
+#
+# Gives the files in ~/.ssh the modes OpenSSH expects: 400 for private keys,
+# which are recognized by content, and 600 for the files of
+# `_ssh_private_files`, unless they are already 400. Symlinks, public keys,
+# other files and files owned by someone else are left alone.
+function _ssh_protect_files() {
     # Git Bash cannot store these modes, so every run would try again
     is_windows && return 0
 
-    local key changed=0 failed=0
-    for key in "${HOME}/.ssh/"*; do
-        if [ ! -f "${key}" ] || [ -L "${key}" ] || [ ! -O "${key}" ]; then
+    local file keys=0 files=0 failed=0
+    for file in "${HOME}/.ssh/"*; do
+        if [ ! -f "${file}" ] || [ -L "${file}" ] || [ ! -O "${file}" ]; then
             continue
         fi
-        head -n 1 "${key}" 2> /dev/null | grep -q -- '^-----BEGIN .*PRIVATE KEY-----' || continue
-        [ -n "$(find "${key}" ! -perm 400)" ] || continue
-        if _bootstrap_exec chmod 400 "${key}"; then
-            changed=$((changed + 1))
+        _ssh_is_private_key "${file}" || continue
+        [ -n "$(find "${file}" ! -perm 400)" ] || continue
+        if _bootstrap_exec chmod 400 "${file}"; then
+            keys=$((keys + 1))
         else
             failed=1
         fi
     done
+    while IFS= read -r file; do
+        if [ ! -f "${file}" ] || [ -L "${file}" ] || [ ! -O "${file}" ]; then
+            continue
+        fi
+        ! _ssh_is_private_key "${file}" || continue
+        [ -n "$(find "${file}" ! -perm 600 ! -perm 400)" ] || continue
+        if _bootstrap_exec chmod 600 "${file}"; then
+            files=$((files + 1))
+        else
+            failed=1
+        fi
+    done <<< "$(_ssh_private_files)"
 
-    if [ "${changed}" -gt 0 ]; then
-        logc "    - set {{BOLD}}${changed}{{RESET}} private SSH key(s) to mode 400"
+    if [ "${keys}" -gt 0 ]; then
+        logc "    - set {{BOLD}}${keys}{{RESET}} private SSH key(s) to mode 400"
+    fi
+    if [ "${files}" -gt 0 ]; then
+        logc "    - set {{BOLD}}${files}{{RESET}} other private file(s) in ~/.ssh to mode 600"
     fi
     if [ "${failed}" -eq 1 ]; then
-        BOOTSTRAP_FAILED+=("private SSH key permissions")
+        BOOTSTRAP_FAILED+=("SSH file permissions")
     fi
 }
 
@@ -3299,6 +3341,8 @@ function _pq_ssh_config_files() {
     local -r config="${1:-${HOME}/.ssh/config}"
     local -a files=("${config}")
     local seen=$'\n' file line keyword rest include item i=0
+    # Keeps a quoted path with spaces whole while its glob is expanded
+    local IFS=''
     while [ "${i}" -lt "${#files[@]}" ]; do
         file="${files[${i}]}"
         i=$((i + 1))
@@ -3317,7 +3361,20 @@ function _pq_ssh_config_files() {
             esac
             rest="${line#"${keyword}"}"
             rest="${rest#"${rest%%[![:space:]=]*}"}"
-            for include in ${rest}; do
+            while true; do
+                rest="${rest#"${rest%%[![:space:]]*}"}"
+                case "${rest}" in
+                    "") break ;;
+                    \"*\"*)
+                        include="${rest#\"}"
+                        include="${include%%\"*}"
+                        rest="${rest#\"*\"}"
+                        ;;
+                    *)
+                        include="${rest%%[[:space:]]*}"
+                        rest="${rest#"${include}"}"
+                        ;;
+                esac
                 include="${include/#\~/${HOME}}"
                 case "${include}" in
                     /*) ;;
@@ -4279,6 +4336,8 @@ function bootstrap_step_pq_ssh() {
 # The local part of step 10: OpenSSH, keys and the SSH server.
 function _bootstrap_step_pq_ssh_keys() {
     logc "\n{{BOLD}}10. Post-quantum SSH{{RESET}}"
+    # ssh rejects a config that others can write to, so this comes first
+    _ssh_protect_files
     if has_command "ssh"; then
         _pq_ssh_check_config ssh || return 1
     fi
@@ -4350,7 +4409,7 @@ function _bootstrap_step_pq_ssh_keys() {
     if [ "${#missing[@]}" -eq 0 ] && [ "${#retiring[@]}" -eq 0 ] && [ ! -d "${staged_dir}" ]; then
         logc "    - post-quantum SSH keys are already enabled"
         bootstrap_pq_ssh_side_channels
-        _ssh_protect_private_keys
+        _ssh_protect_files
         return 0
     fi
 
@@ -4393,12 +4452,12 @@ function _bootstrap_step_pq_ssh_keys() {
             # Not a failure: the later steps still set up the RSA key on hosts
             logc "    - this host's package sources do not offer {{BOLD}}OpenSSH 10.6{{RESET}} yet, so it stays on the RSA 4096 key"
             BOOTSTRAP_TODO+=("rerun adaptive_bootstrap for post-quantum SSH once this host's package sources offer OpenSSH 10.6")
-            _ssh_protect_private_keys
+            _ssh_protect_files
             return 0
         elif [ "${upgrade_status}" -ne 0 ]; then
             logc "    - {{YELLOW}}WARN:{{RESET}} could not upgrade OpenSSH for post-quantum keys"
             BOOTSTRAP_FAILED+=("post-quantum SSH")
-            _ssh_protect_private_keys
+            _ssh_protect_files
             return 1
         fi
         BOOTSTRAP_INSTALLED+=("OpenSSH upgrade")
@@ -4435,7 +4494,7 @@ function _bootstrap_step_pq_ssh_keys() {
     _pq_ssh_remove_staged_rsa
 
     bootstrap_pq_ssh_side_channels
-    _ssh_protect_private_keys
+    _ssh_protect_files
 }
 
 # adaptive_bootstrap_run [running_bash_version]
