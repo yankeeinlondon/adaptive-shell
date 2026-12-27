@@ -15,6 +15,7 @@ bootstrap_step_core_utils() { :; }
 bootstrap_step_uv() { :; }
 bootstrap_step_rust() { :; }
 _bootstrap_offer_just() { :; }
+_bootstrap_offer_luacheck() { :; }
 bootstrap_step_neovim() { :; }
 bootstrap_step_ai_agents() { :; }
 bootstrap_step_pq_ssh() { :; }
@@ -244,6 +245,7 @@ bootstrap_step_uv() { :; }
 bootstrap_step_javascript() { :; }
 bootstrap_step_rust() { :; }
 _bootstrap_offer_just() { :; }
+_bootstrap_offer_luacheck() { :; }
 bootstrap_step_ai_agents() { :; }
 bootstrap_step_pq_ssh() { :; }
 adaptive_bootstrap_run`

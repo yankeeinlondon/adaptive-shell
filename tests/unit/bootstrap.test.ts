@@ -784,6 +784,7 @@ bootstrap_step_build_tools() { :; }
 bootstrap_step_core_utils() { :; }
 bootstrap_step_uv() { :; }
 bootstrap_step_javascript() { :; }
+_bootstrap_offer_luacheck() { :; }
 bootstrap_step_neovim() { :; }
 bootstrap_step_ai_agents() { :; }
 bootstrap_step_pq_ssh() { :; }
@@ -868,6 +869,49 @@ ${runRustAndJust}`
     })
   })
 
+  describe('luacheck', () => {
+    it.each([
+      ['apt', 'apt-get install -y lua-check'],
+      ['brew', 'brew install luacheck'],
+      ['pacman', 'pacman -S --needed --noconfirm luacheck']
+    ])('asks %s for its package first', (manager, expectedCall) => {
+      const result = runBootstrap({
+        uid: 0,
+        env: { ADAPTIVE_PKG_MANAGER: manager },
+        script: 'install_luacheck_for_host'
+      })
+
+      expect(result.calls.some(call => call.endsWith(expectedCall))).toBe(true)
+    })
+
+    it('does not install an upstream binary that cannot run on the host', () => {
+      const result = runBootstrap({
+        commands: ['curl'],
+        env: { ADAPTIVE_PKG_MANAGER: 'dnf' },
+        failingCalls: ['--version'],
+        script: `uname() { echo x86_64; }
+eval "recording_$(declare -f _bootstrap_exec)"
+_bootstrap_exec() { [ "$1" != mkdir ] || command "$@"; recording__bootstrap_exec "$@"; }
+install_luacheck_for_host`
+      })
+
+      expect(result.code).toBe(1)
+      expect(result.calls.some(call => call.endsWith('/releases/latest/download/luacheck'))).toBe(true)
+      expect(result.calls.some(call => call.startsWith('mv '))).toBe(false)
+    })
+
+    it.each([true, false])('only offers it when missing (installed: %s)', installed => {
+      const result = runBootstrap({
+        commands: installed ? ['luacheck'] : [],
+        script: 'confirm() { echo ASKED; return 1; }; _bootstrap_offer_luacheck'
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.calls).toEqual([])
+      expect(result.stdout.trim()).toBe(installed ? '' : 'ASKED')
+    })
+  })
+
   describe('Nala', () => {
     const coreUtils = ['curl', 'git', 'wget', 'fzf', 'gh', 'eza', 'dust', 'jq', 'fx', 'rg']
     const runCoreStep = `
@@ -878,6 +922,7 @@ bootstrap_step_uv() { :; }
 bootstrap_step_javascript() { :; }
 bootstrap_step_rust() { :; }
 _bootstrap_offer_just() { :; }
+_bootstrap_offer_luacheck() { :; }
 bootstrap_step_neovim() { :; }
 bootstrap_step_ai_agents() { :; }
 bootstrap_step_pq_ssh() { :; }
@@ -962,6 +1007,7 @@ bootstrap_step_core_utils() { :; }
 bootstrap_step_javascript() { :; }
 bootstrap_step_rust() { :; }
 _bootstrap_offer_just() { :; }
+_bootstrap_offer_luacheck() { :; }
 bootstrap_step_neovim() { :; }
 bootstrap_step_ai_agents() { :; }
 bootstrap_step_pq_ssh() { :; }

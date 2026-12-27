@@ -3384,6 +3384,72 @@ function bootstrap_step_neovim() {
     fi
 }
 
+# _install_luacheck_release
+#
+# Installs the upstream luacheck binary in the user's PATH when the host
+# package manager does not carry it (e.g. Fedora). Upstream only publishes
+# x86_64 builds for Linux and Windows.
+function _install_luacheck_release() (
+    has_command "curl" || return 1
+    local suffix="" tmp
+    local -r bin_dir="${HOME}/.local/bin"
+    if is_windows; then
+        suffix=.exe
+    elif ! is_linux; then
+        return 1
+    fi
+    case "$(uname -m)" in
+        x86_64|amd64) ;;
+        *) return 1 ;;
+    esac
+
+    logc "    - installing {{BOLD}}{{BLUE}}luacheck{{RESET}} {{DIM}}(upstream binary){{RESET}}"
+    _bootstrap_exec mkdir -p "${bin_dir}" || return 1
+    tmp="$(mktemp "${bin_dir}/.luacheck.XXXXXX")" || return 1
+    trap 'rm -f "${tmp}"' EXIT
+    # Run it before installing: the build may need a newer C library
+    _bootstrap_exec curl --proto '=https' --tlsv1.2 -fsSL -o "${tmp}" \
+        "https://github.com/lunarmodules/luacheck/releases/latest/download/luacheck${suffix}" &&
+        _bootstrap_exec chmod +x "${tmp}" &&
+        _bootstrap_exec "${tmp}" --version > /dev/null &&
+        _bootstrap_exec mv -f "${tmp}" "${bin_dir}/luacheck${suffix}"
+)
+
+# install_luacheck_for_host
+#
+# Prefers the host package manager and falls back to the upstream binary.
+function install_luacheck_for_host() {
+    has_command "luacheck" && return 0
+
+    if install_from_spec "luacheck" brew:luacheck apt:lua-check pacman:luacheck apk:luacheck \
+        nix:lua51Packages.luacheck scoop:luacheck; then
+        _bootstrap_refresh_path
+        has_command "luacheck" && return 0
+    fi
+
+    _install_luacheck_release || return 1
+    _bootstrap_refresh_path
+    has_command "luacheck"
+}
+
+# _bootstrap_offer_luacheck
+#
+# Offers the Lua linter used on the Neovim config and records the outcome.
+function _bootstrap_offer_luacheck() {
+    if has_command "luacheck"; then
+        logc "    - {{BOLD}}luacheck{{RESET}} is already installed"
+        return 0
+    fi
+
+    confirm "Install luacheck (Lua linter)?" || return 0
+    if install_luacheck_for_host; then
+        BOOTSTRAP_INSTALLED+=("luacheck")
+    else
+        logc "    - {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}luacheck{{RESET}}"
+        BOOTSTRAP_FAILED+=("luacheck")
+    fi
+}
+
 # bootstrap_step_ai_agents
 #
 # Step 9: offers to install the missing AI agent CLIs. Skipped when
@@ -4821,6 +4887,7 @@ function adaptive_bootstrap_run() {
     bootstrap_step_rust
     _bootstrap_offer_just
     bootstrap_step_neovim
+    _bootstrap_offer_luacheck
     bootstrap_step_ai_agents
     bootstrap_step_pq_ssh
 
