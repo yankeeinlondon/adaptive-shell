@@ -2670,6 +2670,25 @@ function _ssh_key_bits() {
     echo "${info:-0}"
 }
 
+# _pq_ssh_key_usable
+#
+# Returns true when ~/.ssh/id_mldsa44_ed25519 exists with its public key and
+# this OpenSSH can use it, which rules out the experimental type of OpenSSH
+# 10.4 and 10.5.
+function _pq_ssh_key_usable() {
+    local -r key="${HOME}/.ssh/id_mldsa44_ed25519"
+    [ -r "${key}" ] && pq_ssh_supported && _pq_ssh_key_type "${key}" > /dev/null 2>&1
+}
+
+# _pq_ssh_rsa_ready
+#
+# Returns true when ~/.ssh/id_rsa exists with its public key and has at least
+# 4096 bits, which makes it the accepted fallback for the post-quantum key.
+function _pq_ssh_rsa_ready() {
+    local -r key="${HOME}/.ssh/id_rsa"
+    [ -r "${key}.pub" ] && [ "$(_ssh_key_bits "${key}")" -ge 4096 ]
+}
+
 # _ssh_rename_key <from> <to>
 #
 # Renames a private key along with its public key and certificate.
@@ -2715,8 +2734,9 @@ function _pq_ssh_archived_key() {
 
 # _pq_ssh_superseded_keys
 #
-# Prints the default elliptic-curve identities, which the post-quantum key
-# replaces. Hardware-backed `_sk` keys and keys under other names are not listed.
+# Prints the default elliptic-curve identities, which the post-quantum and
+# RSA 4096 keys replace. Hardware-backed `_sk` keys and keys under other names
+# are not listed.
 function _pq_ssh_superseded_keys() {
     local key
     for key in "${HOME}/.ssh/id_ecdsa" "${HOME}/.ssh/id_ed25519"; do
@@ -2740,6 +2760,24 @@ function _pq_ssh_archive_key() {
         BOOTSTRAP_FAILED+=("archiving ${key##*/}")
         return 1
     fi
+}
+
+# _pq_ssh_retire_curve_keys [key]...
+#
+# Archives the elliptic-curve keys once a stronger key can take over: the
+# post-quantum key, or the RSA 4096 key while OpenSSH cannot use one. Returns
+# true when a key was archived.
+function _pq_ssh_retire_curve_keys() {
+    [ "$#" -gt 0 ] || return 1
+    if ! _pq_ssh_key_usable && ! _pq_ssh_rsa_ready; then
+        logc "    - keeping the elliptic-curve keys until a post-quantum or RSA 4096 key is in place"
+        return 1
+    fi
+    local key archived=1
+    for key in "$@"; do
+        _pq_ssh_archive_key "${key}" && archived=0
+    done
+    return "${archived}"
 }
 
 # _pq_ssh_staged_rsa_dir
@@ -3706,14 +3744,10 @@ function _pq_ssh_rewrite_config() {
 # outside ~/.ssh, where an `Include` pattern cannot pick them up, and are put
 # back if OpenSSH rejects the result.
 function bootstrap_pq_ssh_config() {
-    local -r rsa="${HOME}/.ssh/id_rsa"
-    [ -r "${rsa}.pub" ] && [ "$(_ssh_key_bits "${rsa}")" -ge 4096 ] || return 0
+    _pq_ssh_rsa_ready || return 0
 
     local use_pq=0 file staged
-    if [ -r "${HOME}/.ssh/id_mldsa44_ed25519" ] && pq_ssh_supported \
-        && ! _pq_ssh_experimental_key "${HOME}/.ssh/id_mldsa44_ed25519"; then
-        use_pq=1
-    fi
+    _pq_ssh_key_usable && use_pq=1
     local -a files=() rewritten=()
     while IFS= read -r file; do
         [ -n "${file}" ] && [ -w "${file}" ] && [ -O "${file}" ] || continue
@@ -3834,8 +3868,7 @@ function _pq_ssh_is_forge() {
 # Prints the public keys to install on hosts: the post-quantum key when this
 # OpenSSH supports it, then the RSA 4096 key. An experimental key is left out.
 function _pq_ssh_new_public_keys() {
-    if [ -r "${HOME}/.ssh/id_mldsa44_ed25519.pub" ] && pq_ssh_supported \
-        && ! _pq_ssh_experimental_key "${HOME}/.ssh/id_mldsa44_ed25519"; then
+    if _pq_ssh_key_usable; then
         cat "${HOME}/.ssh/id_mldsa44_ed25519.pub" || return 1
     fi
     cat "$1.pub"
@@ -4062,10 +4095,9 @@ function _pq_ssh_key_type() {
 # `windows` for a pending Windows host, or the SSH error. Git hosting services are only asked about the RSA key.
 function _pq_ssh_check_host() {
     local -r alias="${1}" rsa="${2}" pq="${HOME}/.ssh/id_mldsa44_ed25519"
-    local status key_type
-    if [ "${3}" -eq 0 ] && [ -r "${pq}" ] && [ -r "${pq}.pub" ] && pq_ssh_supported \
-        && key_type="$(_pq_ssh_key_type "${pq}")"; then
-        status="$(BOOTSTRAP_SSH_BATCH=1 _pq_ssh_probe "${alias}" "${pq}" "${key_type}")"
+    local status
+    if [ "${3}" -eq 0 ] && _pq_ssh_key_usable; then
+        status="$(BOOTSTRAP_SSH_BATCH=1 _pq_ssh_probe "${alias}" "${pq}" "$(_pq_ssh_key_type "${pq}")")"
         case "${status}" in
             accepted) echo "pq"; return 0 ;;
             error:*) echo "${status}"; return 0 ;;
@@ -4132,10 +4164,7 @@ function _pq_ssh_update_host() {
     fi
 
     local -r pq="${HOME}/.ssh/id_mldsa44_ed25519"
-    local key_type
-    if [ -r "${pq}" ] && [ -r "${pq}.pub" ] && pq_ssh_supported \
-        && key_type="$(_pq_ssh_key_type "${pq}")" \
-        && _pq_ssh_works "${alias}" "${pq}" "${key_type}"; then
+    if _pq_ssh_key_usable && _pq_ssh_works "${alias}" "${pq}" "$(_pq_ssh_key_type "${pq}")"; then
         pq_verified=1
     fi
     if _pq_ssh_works "${alias}" "${rsa}" "rsa-sha2-512,rsa-sha2-256"; then
@@ -4197,8 +4226,7 @@ function _pq_ssh_write_prompt() {
 function bootstrap_pq_ssh_hosts() {
     local -r rsa="${HOME}/.ssh/id_rsa"
     local keys_id alias settings diagnostic hostname
-    has_command "ssh" || return 0
-    [ -r "${rsa}.pub" ] && [ "$(_ssh_key_bits "${rsa}")" -ge 4096 ] || return 0
+    has_command "ssh" && _pq_ssh_rsa_ready || return 0
     keys_id="$(_pq_ssh_keys_id "${rsa}")" || return 0
     diagnostic="$(mktemp)" || return 1
 
@@ -4230,7 +4258,10 @@ function bootstrap_pq_ssh_hosts() {
         BOOTSTRAP_TODO+=("fix the SSH configuration shown above before migrating keys")
         return 1
     fi
-    [ "${#hosts[@]}" -gt 0 ] || return 0
+    if [ "${#hosts[@]}" -eq 0 ]; then
+        logc "    - {{DIM}}~/.ssh/config names no hosts, so none were checked for your new keys{{RESET}}"
+        return 0
+    fi
 
     logc "    - checking which of the ${#hosts[@]} host(s) in ~/.ssh/config accept your new keys"
     local i=0 checks
@@ -4263,7 +4294,7 @@ function bootstrap_pq_ssh_hosts() {
                         logc "    - {{BOLD}}${alias}{{RESET}}: {{DIM}}does not accept your RSA 4096 key yet{{RESET}}"
                         forges+=("${alias}")
                     fi
-                elif [ "${status}" = rsa ] && { ! pq_ssh_supported || ! _pq_ssh_key_type "${HOME}/.ssh/id_mldsa44_ed25519" > /dev/null 2>&1; }; then
+                elif [ "${status}" = rsa ] && ! _pq_ssh_key_usable; then
                     logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: accepts your RSA 4096 key"
                 elif [ "${status}" = rsa ] && _pq_ssh_host_rsa_only "${alias}" "${keys_id}"; then
                     logc "    - {{GREEN}}✓{{RESET}} {{BOLD}}${alias}{{RESET}}: accepts your RSA 4096 key {{DIM}}(it has the post-quantum key, but its OpenSSH does not accept it){{RESET}}"
@@ -4376,11 +4407,10 @@ function bootstrap_pq_ssh_proxmox() {
 
     local -a missing=() names=()
     for key in "${HOME}/.ssh/id_mldsa44_ed25519" "${HOME}/.ssh/id_rsa"; do
-        [ -r "${key}" ] && [ -r "${key}.pub" ] || continue
         if [ "${key##*/}" = id_rsa ]; then
-            [ "$(_ssh_key_bits "${key}")" -ge 4096 ] || continue
+            _pq_ssh_rsa_ready || continue
         else
-            pq_ssh_supported && ! _pq_ssh_experimental_key "${key}" || continue
+            _pq_ssh_key_usable || continue
         fi
         IFS= read -r line < "${key}.pub" || [ -n "${line}" ] || continue
         _pq_ssh_key_listed "${line}" "${file}" && continue
@@ -4415,13 +4445,13 @@ function bootstrap_pq_ssh_proxmox() {
     BOOTSTRAP_INSTALLED+=("Proxmox cluster authorized_keys")
 }
 
-# _pq_ssh_classic_authorized_keys [file]
+# _pq_ssh_authorized_key_owners [file]
 #
-# Prints `owner<TAB>keys<TAB>kind` for each owner in authorized_keys without a
-# post-quantum key. Keys are grouped by their comment. The kind is `fallback`
-# when every key is RSA with at least 4096 bits, else `weak`. An RSA key's
-# size is read from the length of its encoded form.
-function _pq_ssh_classic_authorized_keys() {
+# Prints `owner<TAB>keys<TAB>kind` for each owner in authorized_keys, with keys
+# grouped by their comment. The kind is `pq` for an owner with a post-quantum
+# key, `fallback` when every key is RSA with at least 4096 bits, else `weak`.
+# An RSA key's size is read from the length of its encoded form.
+function _pq_ssh_authorized_key_owners() {
     local -r file="${1:-${HOME}/.ssh/authorized_keys}"
     [ -r "${file}" ] || return 0
     awk '
@@ -4436,7 +4466,7 @@ function _pq_ssh_classic_authorized_keys() {
             for (j = i + 2; j <= NF; j++) owner = owner (owner == "" ? "" : " ") $j
             if (owner == "") owner = "unnamed key on line " NR
             if (type == "ssh-mldsa44-ed25519@openssh.com") type = "experimental post-quantum"
-            else if (type ~ /mldsa/) { pq[owner] = 1; next }
+            else if (type ~ /mldsa/) { pq[owner] = 1; type = "post-quantum" }
             if (type == "ssh-rsa") {
                 # An RSA 4096 public key is 535 bytes, or 716 characters, and a 3072-bit one is 544
                 if (length($(i + 1)) >= 700) type = "RSA 4096"
@@ -4446,9 +4476,11 @@ function _pq_ssh_classic_authorized_keys() {
             else if (index(", " types[owner] ", ", ", " type ", ") == 0) types[owner] = types[owner] ", " type
         }
         END {
-            for (k = 1; k <= n; k++)
-                if (!(order[k] in pq))
-                    printf "%s\t%s\t%s\n", order[k], types[order[k]], (order[k] in weak) ? "weak" : "fallback"
+            for (k = 1; k <= n; k++) {
+                owner = order[k]
+                kind = (owner in pq) ? "pq" : (owner in weak) ? "weak" : "fallback"
+                printf "%s\t%s\t%s\n", owner, types[owner], kind
+            }
         }
     ' "${file}"
 }
@@ -4491,10 +4523,12 @@ REMOTE
 function _pq_ssh_vouched_keys() {
     local key algorithms output
     for key in "${HOME}/.ssh/id_mldsa44_ed25519" "${HOME}/.ssh/id_rsa"; do
-        [ -r "${key}" ] && [ -r "${key}.pub" ] || continue
         algorithms="rsa-sha2-512,rsa-sha2-256"
         if [ "${key##*/}" = id_mldsa44_ed25519 ]; then
-            pq_ssh_supported && algorithms="$(_pq_ssh_key_type "${key}")" || continue
+            _pq_ssh_key_usable || continue
+            algorithms="$(_pq_ssh_key_type "${key}")"
+        else
+            [ -r "${key}" ] && [ -r "${key}.pub" ] || continue
         fi
         if output="$(_pq_ssh_vouch_script | BOOTSTRAP_SSH_BATCH=1 _pq_ssh_login "${1}" "${key}" "${algorithms}" "" sh -s 2> /dev/null)"; then
             printf '%s\n' "${output}"
@@ -4576,7 +4610,7 @@ function bootstrap_pq_ssh_newer_authorized_keys() {
     local -r file="${HOME}/.ssh/authorized_keys"
     local alias settings hostname line entries checks i=0 payload="" seen=$'\n'
     local -a hosts=() labels=()
-    has_command "ssh" && [ -n "$(_pq_ssh_classic_authorized_keys "${file}")" ] || return 0
+    has_command "ssh" && _pq_ssh_authorized_key_owners "${file}" | grep -qv $'\tpq$' || return 0
     while IFS= read -r alias; do
         [ -n "${alias}" ] || continue
         settings="$(ssh -G -T -- "${alias}" 2> /dev/null < /dev/null)" || continue
@@ -4640,20 +4674,23 @@ function bootstrap_pq_ssh_newer_authorized_keys() {
 
 # bootstrap_pq_ssh_authorized_keys
 #
-# Reports the owners in ~/.ssh/authorized_keys that reach this host without a
-# post-quantum key. Those with only an RSA 4096 key use the accepted fallback
-# and are listed apart from those with anything weaker, which get a follow-up.
+# Counts the owners in ~/.ssh/authorized_keys by their strongest kind of key,
+# then lists those that reach this host without a post-quantum key. Those with
+# only an RSA 4096 key use the accepted fallback and are listed apart from
+# those with anything weaker, which get a follow-up.
 function bootstrap_pq_ssh_authorized_keys() {
-    local owner types kind
+    local owner types kind pq=0
     local -a fallback=() weak=()
     while IFS=$'\t' read -r owner types kind; do
-        [ -n "${owner}" ] || continue
-        if [ "${kind}" = fallback ]; then
-            fallback+=("{{BOLD}}${owner}{{RESET}}")
-        else
-            weak+=("{{BOLD}}${owner}{{RESET}} {{DIM}}(${types}){{RESET}}")
-        fi
-    done <<< "$(_pq_ssh_classic_authorized_keys)"
+        case "${kind}" in
+            pq) pq=$((pq + 1)) ;;
+            fallback) fallback+=("{{BOLD}}${owner}{{RESET}}") ;;
+            weak) weak+=("{{BOLD}}${owner}{{RESET}} {{DIM}}(${types}){{RESET}}") ;;
+        esac
+    done <<< "$(_pq_ssh_authorized_key_owners)"
+    [ $((pq + ${#fallback[@]} + ${#weak[@]})) -gt 0 ] || return 0
+
+    logc "    - logins in ~/.ssh/authorized_keys: {{BOLD}}${pq}{{RESET}} post-quantum, {{BOLD}}${#fallback[@]}{{RESET}} RSA 4096, {{BOLD}}${#weak[@]}{{RESET}} older"
 
     if [ "${#weak[@]}" -gt 0 ]; then
         logc "    - {{YELLOW}}WARN:{{RESET}} this host's ~/.ssh/authorized_keys still relies on older keys for these logins; the machines may have newer keys that were never added here:"
@@ -4689,9 +4726,57 @@ function bootstrap_step_pq_ssh() {
     return "${rc}"
 }
 
+# _pq_ssh_upgrade_blocked <needs upgrade: 1|0> [sshd]
+#
+# Returns true, with a follow-up, when OpenSSH needs an upgrade for
+# post-quantum keys that the bootstrap must not attempt.
+function _pq_ssh_upgrade_blocked() {
+    [ "${1}" -eq 1 ] || return 1
+    if ! _pq_ssh_can_upgrade; then
+        if is_windows; then
+            logc "    - install a current Git for Windows or another OpenSSH client with standardized post-quantum keys, then run {{BOLD}}adaptive_bootstrap{{RESET}} again"
+        else
+            logc "    - upgrade OpenSSH yourself, then run {{BOLD}}adaptive_bootstrap{{RESET}} again"
+        fi
+        BOOTSTRAP_TODO+=("upgrade OpenSSH for post-quantum keys")
+        return 0
+    fi
+    if [ -n "${2:-}" ] && _pq_ssh_sshd_names_experimental; then
+        logc "    - {{YELLOW}}WARN:{{RESET}} this server's settings name {{BOLD}}ssh-mldsa44-ed25519@openssh.com{{RESET}}, which would stop sshd from starting after the upgrade"
+        BOOTSTRAP_TODO+=("remove ssh-mldsa44-ed25519@openssh.com from sshd_config, then rerun adaptive_bootstrap to upgrade OpenSSH")
+        return 0
+    fi
+    return 1
+}
+
+# _pq_ssh_keys_question <post-quantum possible: 1|0> <missing> <retiring> <superseded> <needs RSA: 1|0>
+#
+# Prints the question that covers what the key step is about to do. The
+# counts are those of its lists of missing, retiring and superseded keys.
+function _pq_ssh_keys_question() {
+    local -r pq_possible="${1}" missing="${2}" retiring="${3}" superseded="${4}" needs_rsa="${5}"
+    if [ "${pq_possible}" -eq 0 ]; then
+        if [ "${superseded}" -gt 0 ]; then
+            echo "Use an RSA 4096 key in place of your elliptic-curve keys until post-quantum keys are available?"
+        elif [ "${needs_rsa}" -eq 1 ]; then
+            echo "Create an RSA 4096 key until post-quantum keys are available?"
+        else
+            echo "Remove the staged RSA key?"
+        fi
+    elif [ "${missing}" -gt 0 ]; then
+        echo "Enable post-quantum SSH keys (ML-DSA-44 + Ed25519), with an RSA 4096 fallback?"
+    elif [ "${retiring}" -gt 0 ]; then
+        echo "Archive the SSH keys that your post-quantum key replaces?"
+    else
+        echo "Remove the staged RSA key?"
+    fi
+}
+
 # _bootstrap_step_pq_ssh_keys
 #
-# The local part of step 10: OpenSSH, keys and the SSH server.
+# The local part of step 10: OpenSSH, keys and the SSH server. When OpenSSH
+# cannot get post-quantum keys, the RSA 4096 key still replaces the
+# elliptic-curve keys, since it is the preferred fallback.
 function _bootstrap_step_pq_ssh_keys() {
     logc "\n{{BOLD}}10. Post-quantum SSH{{RESET}}"
     # ssh rejects a config that others can write to, so this comes first
@@ -4713,7 +4798,7 @@ function _bootstrap_step_pq_ssh_keys() {
     local -r staged_dir="$(_pq_ssh_staged_rsa_dir)"
     local -a missing=() retiring=() superseded=()
     local sshd="" needs_upgrade=0 needs_server=0 needs_user_key=0 needs_rsa_key=0 key old rsa_old="" archived=0
-    local user_key_experimental=0 upgrade_status=0
+    local user_key_experimental=0 upgrade_status=0 pq_possible=1
     if is_linux; then
         sshd="$(_pq_ssh_sshd)" || sshd=""
     fi
@@ -4748,7 +4833,7 @@ function _bootstrap_step_pq_ssh_keys() {
         [ -n "${key}" ] || continue
         superseded+=("${key}")
         old="$(_pq_ssh_archive_name "${key}")"
-        retiring+=("{{BOLD}}${key##*/}{{RESET}} → ${old##*/} {{DIM}}(once the post-quantum key is in place){{RESET}}")
+        retiring+=("{{BOLD}}${key##*/}{{RESET}} → ${old##*/}")
     done <<< "$(_pq_ssh_superseded_keys)"
     if [ -n "${sshd}" ] && { [ ! -e "$(_pq_ssh_host_key)" ] || _pq_ssh_host_key_unlisted; }; then
         missing+=("a host key for this SSH server")
@@ -4780,80 +4865,61 @@ function _bootstrap_step_pq_ssh_keys() {
     if [ -d "${staged_dir}" ]; then
         logc "    - the RSA key an earlier bootstrap staged in {{BOLD}}${staged_dir}{{RESET}} is no longer used and will be removed"
     fi
-    if [ "${needs_upgrade}" -eq 1 ] && ! _pq_ssh_can_upgrade; then
-        if is_windows; then
-            logc "    - install a current Git for Windows or another OpenSSH client with standardized post-quantum keys, then run {{BOLD}}adaptive_bootstrap{{RESET}} again"
-        else
-            logc "    - upgrade OpenSSH yourself, then run {{BOLD}}adaptive_bootstrap{{RESET}} again"
-        fi
-        BOOTSTRAP_TODO+=("upgrade OpenSSH for post-quantum keys")
+    _pq_ssh_upgrade_blocked "${needs_upgrade}" "${sshd}" && pq_possible=0
+    # Without post-quantum keys, only the RSA 4096 key and the archiving remain
+    if [ "${pq_possible}" -eq 0 ] && [ "${needs_rsa_key}" -eq 0 ] && [ "${#superseded[@]}" -eq 0 ] \
+        && [ ! -d "${staged_dir}" ]; then
         return 0
     fi
-    if [ "${needs_upgrade}" -eq 1 ] && [ -n "${sshd}" ] && _pq_ssh_sshd_names_experimental; then
-        logc "    - {{YELLOW}}WARN:{{RESET}} this server's settings name {{BOLD}}ssh-mldsa44-ed25519@openssh.com{{RESET}}, which would stop sshd from starting after the upgrade"
-        BOOTSTRAP_TODO+=("remove ssh-mldsa44-ed25519@openssh.com from sshd_config, then rerun adaptive_bootstrap to upgrade OpenSSH")
-        return 0
-    fi
-    local question="Enable post-quantum SSH keys (ML-DSA-44 + Ed25519), with an RSA 4096 fallback?"
-    if [ "${#missing[@]}" -eq 0 ]; then
-        question="Archive the SSH keys that your post-quantum key replaces?"
-        [ "${#retiring[@]}" -gt 0 ] || question="Remove the staged RSA key?"
-    fi
-    confirm "${question}" || return 0
+    confirm "$(_pq_ssh_keys_question "${pq_possible}" "${#missing[@]}" "${#retiring[@]}" "${#superseded[@]}" "${needs_rsa_key}")" || return 0
 
     # The fallback works with any OpenSSH, so it does not depend on the upgrade
     if [ "${needs_rsa_key}" -eq 1 ] && _pq_ssh_create_rsa_key && [ -n "${rsa_old}" ]; then
         archived=1
     fi
 
-    if [ "${needs_upgrade}" -eq 1 ]; then
+    if [ "${pq_possible}" -eq 1 ] && [ "${needs_upgrade}" -eq 1 ]; then
         _pq_ssh_upgrade || upgrade_status=$?
-        if [ "${upgrade_status}" -eq 2 ]; then
-            # Not a failure: the later steps still set up the RSA key on hosts
-            logc "    - this host's package sources do not offer {{BOLD}}OpenSSH 10.6{{RESET}} yet, so it stays on the RSA 4096 key"
-            BOOTSTRAP_TODO+=("rerun adaptive_bootstrap for post-quantum SSH once this host's package sources offer OpenSSH 10.6")
-            _ssh_protect_files
-            return 0
-        elif [ "${upgrade_status}" -ne 0 ]; then
-            logc "    - {{YELLOW}}WARN:{{RESET}} could not upgrade OpenSSH for post-quantum keys"
-            BOOTSTRAP_FAILED+=("post-quantum SSH")
-            _ssh_protect_files
-            return 1
-        fi
-        BOOTSTRAP_INSTALLED+=("OpenSSH upgrade")
+        case "${upgrade_status}" in
+            0) BOOTSTRAP_INSTALLED+=("OpenSSH upgrade") ;;
+            2)
+                # Not a failure: the RSA key takes over, and the later steps set it up on hosts
+                logc "    - this host's package sources do not offer {{BOLD}}OpenSSH 10.6{{RESET}} yet, so it stays on the RSA 4096 key"
+                BOOTSTRAP_TODO+=("rerun adaptive_bootstrap for post-quantum SSH once this host's package sources offer OpenSSH 10.6")
+                pq_possible=0
+                ;;
+            *)
+                logc "    - {{YELLOW}}WARN:{{RESET}} could not upgrade OpenSSH for post-quantum keys"
+                BOOTSTRAP_FAILED+=("post-quantum SSH")
+                _ssh_protect_files
+                return 1
+                ;;
+        esac
     fi
 
-    if [ "${needs_server}" -eq 1 ]; then
-        if _pq_ssh_enable_server "${sshd}"; then
-            BOOTSTRAP_INSTALLED+=("post-quantum SSH host key")
-        else
-            BOOTSTRAP_FAILED+=("post-quantum SSH host key")
+    if [ "${pq_possible}" -eq 1 ]; then
+        if [ "${needs_server}" -eq 1 ]; then
+            if _pq_ssh_enable_server "${sshd}"; then
+                BOOTSTRAP_INSTALLED+=("post-quantum SSH host key")
+            else
+                BOOTSTRAP_FAILED+=("post-quantum SSH host key")
+            fi
+        fi
+        if [ "${user_key_experimental}" -eq 1 ]; then
+            _pq_ssh_archive_key "${user_key}" || needs_user_key=0
+        fi
+        if [ "${needs_user_key}" -eq 1 ] && _pq_ssh_create_key "post-quantum SSH key" "${user_key}" -t mldsa44-ed25519; then
+            BOOTSTRAP_TODO+=("add ${user_key}.pub to the hosts that support it")
         fi
     fi
 
-    if [ "${user_key_experimental}" -eq 1 ]; then
-        _pq_ssh_archive_key "${user_key}" || needs_user_key=0
-    fi
-    if [ "${needs_user_key}" -eq 1 ] && _pq_ssh_create_key "post-quantum SSH key" "${user_key}" -t mldsa44-ed25519; then
-        BOOTSTRAP_TODO+=("add ${user_key}.pub to the hosts that support it")
-    fi
-
-    # An elliptic-curve key is only retired once its replacement can be used
-    if [ "${#superseded[@]}" -gt 0 ]; then
-        if [ -e "${user_key}" ] && pq_ssh_supported && ! _pq_ssh_experimental_key "${user_key}"; then
-            for key in "${superseded[@]}"; do
-                _pq_ssh_archive_key "${key}" && archived=1
-            done
-        else
-            logc "    - keeping the elliptic-curve keys until the post-quantum key is in place"
-        fi
-    fi
+    _pq_ssh_retire_curve_keys ${superseded[@]+"${superseded[@]}"} && archived=1
     if [ "${archived}" -eq 1 ]; then
         BOOTSTRAP_TODO+=("use 'ssh -i ~/.ssh/<key>_old' for hosts that only know an archived key")
     fi
     _pq_ssh_remove_staged_rsa
 
-    bootstrap_pq_ssh_side_channels
+    [ "${pq_possible}" -eq 0 ] || bootstrap_pq_ssh_side_channels
     _ssh_protect_files
 }
 

@@ -245,13 +245,29 @@ _pq_ssh_config_files | sed "s|$HOME/.ssh/||"`)
         expect(result.stdout).toContain('TODO: move 1 login(s)')
       })
 
-      it('says nothing when every login has a post-quantum key or the file is missing', () => {
-        const all = runPqStep(`mkdir -p "$HOME/.ssh"; echo 'ssh-mldsa44-ed25519 DDDD ken@laptop' > "$HOME/.ssh/authorized_keys"; bootstrap_pq_ssh_authorized_keys`)
-        const none = runPqStep('bootstrap_pq_ssh_authorized_keys')
-        for (const result of [all, none]) {
-          expect(result.stderr).not.toContain('authorized_keys')
-          expect(result.stdout).toContain('TODO: \n')
-        }
+      it('only counts the logins when every one has a post-quantum key', () => {
+        const result = runPqStep(`mkdir -p "$HOME/.ssh"; echo 'ssh-mldsa44-ed25519 DDDD ken@laptop' > "$HOME/.ssh/authorized_keys"; bootstrap_pq_ssh_authorized_keys`)
+        expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '').trim()).toBe('- logins in ~/.ssh/authorized_keys: 1 post-quantum, 0 RSA 4096, 0 older')
+        expect(result.stdout).toContain('TODO: \n')
+      })
+
+      it('counts the logins by their strongest kind of key', () => {
+        const result = runPqStep(`mkdir -p "$HOME/.ssh"
+{
+  echo 'ssh-ed25519 AAAA ken@laptop'
+  echo 'ssh-mldsa44-ed25519 DDDD ken@laptop'
+  echo "ssh-rsa $(printf 'A%.0s' $(seq 716)) root@pve"
+  echo 'ssh-ed25519 BBBB build@ci'
+  echo 'ecdsa-sha2-nistp256 CCCC rex@ipad'
+} > "$HOME/.ssh/authorized_keys"
+bootstrap_pq_ssh_authorized_keys`)
+        expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('logins in ~/.ssh/authorized_keys: 1 post-quantum, 1 RSA 4096, 2 older')
+      })
+
+      it('says nothing when the file is missing', () => {
+        const result = runPqStep('bootstrap_pq_ssh_authorized_keys')
+        expect(result.stderr).toBe('')
+        expect(result.stdout).toContain('TODO: \n')
       })
 
       it('is reported as part of step 10', () => {

@@ -134,8 +134,8 @@ ssh() { [ "$1" = -G ] || command ssh "$@"; }
 _pq_ssh_sshd() { echo /usr/sbin/sshd; }
 host_pkg_manager() { echo apt; }
 systemctl() { [[ "$*" == *" ssh.service" ]]; }
-user_key() { mkdir -p "$HOME/.ssh"; : > "$HOME/.ssh/id_mldsa44_ed25519"; }
-rsa_key() { mkdir -p "$HOME/.ssh"; : > "$HOME/.ssh/id_rsa"; }
+user_key() { mkdir -p "$HOME/.ssh"; : > "$HOME/.ssh/id_mldsa44_ed25519"; echo 'ssh-mldsa44-ed25519 USER' > "$HOME/.ssh/id_mldsa44_ed25519.pub"; }
+rsa_key() { mkdir -p "$HOME/.ssh"; : > "$HOME/.ssh/id_rsa"; echo 'ssh-rsa USER' > "$HOME/.ssh/id_rsa.pub"; }
 BITS=4096
 eval "real_$(declare -f _ssh_key_bits)"
 _ssh_key_bits() { echo "$BITS"; }

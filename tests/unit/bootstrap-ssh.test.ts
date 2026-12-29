@@ -272,14 +272,37 @@ echo curve | tee "$HOME/.ssh/id_ed25519" "$HOME/.ssh/id_ed25519.pub" > "$HOME/.s
     it('archives the elliptic-curve keys that the post-quantum key replaces', () => {
       const result = runPqStep(`${realKeys}${curveKeys}${showKeys}`)
       expect(result.stdout).toContain('ASKED: Archive the SSH keys that your post-quantum key replaces?')
-      expect(result.stdout).toContain('id_rsa=new\nid_ed25519_old=curve\nid_ed25519_old.pub=curve\nid_ecdsa_old=curve\n')
+      expect(result.stdout).toContain('id_rsa=new\nid_rsa.pub=ssh-rsa USER\nid_ed25519_old=curve\nid_ed25519_old.pub=curve\nid_ecdsa_old=curve\n')
       expect(result.stdout).toContain('INSTALLED: id_ecdsa archived as id_ecdsa_old id_ed25519 archived as id_ed25519_old\n')
     })
 
-    it('keeps the elliptic-curve keys until the post-quantum key exists', () => {
+    it('replaces the elliptic-curve keys with the RSA 4096 key when OpenSSH 10.6 is not packaged', () => {
+      const result = runPqStep(`${realKeys}${curveKeys}; SUPPORTED=0${showKeys}`)
+      expect(result.calls.join('\n')).toContain('apt-get install')
+      expect(result.calls.join('\n')).not.toContain('mldsa44')
+      expect(result.stdout).toContain('id_rsa=new\nid_rsa.pub=ssh-rsa USER\nid_ed25519_old=curve\nid_ed25519_old.pub=curve\nid_ecdsa_old=curve\n')
+      expect(result.stdout).toContain('FAILED: \n')
+      expect(result.stdout).toContain('once this host')
+    })
+
+    it('offers the RSA 4096 key in place of the elliptic-curve keys where OpenSSH cannot be upgraded', () => {
+      const result = runPqStep(`${realKeys}${curveKeys}; host_pkg_manager() { echo pacman; }; SUPPORTED=0${showKeys}`)
+      expect(result.stdout).toContain('ASKED: Use an RSA 4096 key in place of your elliptic-curve keys')
+      expect(result.calls.join('\n')).not.toMatch(/apt-get|ssh-keygen/)
+      expect(result.stdout).toContain('id_ed25519_old=curve\nid_ed25519_old.pub=curve\nid_ecdsa_old=curve\n')
+      expect(result.stdout).toContain('TODO: upgrade OpenSSH')
+    })
+
+    it('creates the RSA 4096 key where OpenSSH cannot be upgraded', () => {
+      const result = runPqStep('host_pkg_manager() { echo pacman; }; SUPPORTED=0; bootstrap_step_pq_ssh', { rsa: false })
+      expect(result.stdout).toContain('ASKED: Create an RSA 4096 key until post-quantum keys are available?')
+      expect(result.calls).toEqual([expect.stringContaining('-t rsa -b 4096')])
+    })
+
+    it('keeps the elliptic-curve keys until a post-quantum or RSA 4096 key exists', () => {
       const result = runPqStep(`${realKeys}${curveKeys}
-rm "$HOME/.ssh/id_mldsa44_ed25519"
-_pq_ssh_create_key() { return 1; }${showKeys}`)
+rm "$HOME/.ssh/id_rsa" "$HOME/.ssh/id_rsa.pub" "$HOME/.ssh/id_mldsa44_ed25519"
+KEYGEN_FAILS=1${showKeys}`)
       expect(result.stderr).toContain('keeping the elliptic-curve keys')
       expect(result.stdout).toContain('id_ed25519=curve\nid_ed25519.pub=curve\nid_ecdsa=curve\n')
     })
@@ -291,7 +314,7 @@ mkdir "$HOME/.ssh/adaptive-rsa-4096"
 touch "$HOME/.ssh/adaptive-rsa-4096/id_rsa" "$HOME/.ssh/adaptive-rsa-4096/id_rsa.pub" "$HOME/.ssh/adaptive-rsa-4096/verified"
 chmod 400 "$HOME/.ssh/adaptive-rsa-4096/id_rsa"${showKeys}`)
       expect(result.stdout).toContain('ASKED: Remove the staged RSA key?')
-      expect(result.stdout).toContain('id_rsa=new\nINSTALLED')
+      expect(result.stdout).toContain('id_rsa=new\nid_rsa.pub=ssh-rsa USER\nINSTALLED')
       expect(result.stdout).toContain('FAILED: \n')
     })
 
@@ -367,7 +390,7 @@ _ssh_protect_files
 find . "$HOME/outside" "$HOME/shared" -type f -perm 600 | sort | sed 's/^/600: /'
 find . "$HOME/outside" "$HOME/shared" -type f -perm 664 | sed "s|$HOME/||;s/^/664: /" | sort
 _ssh_protect_files`)
-        expect(result.stdout).toContain('600: ./authorized_keys\n600: ./conf.d/work\n600: ./config\n664: ./id_rsa.pub\n664: ./notes\n664: outside\n664: shared\n')
+        expect(result.stdout).toContain('600: ./authorized_keys\n600: ./conf.d/work\n600: ./config\n600: ./id_mldsa44_ed25519.pub\n664: ./id_rsa.pub\n664: ./notes\n664: outside\n664: shared\n')
         expect(result.stderr.match(/mode 600/g)).toHaveLength(1)
       })
 
