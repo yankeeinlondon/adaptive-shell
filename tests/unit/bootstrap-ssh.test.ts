@@ -94,7 +94,7 @@ SETTINGS='PubkeyAcceptedAlgorithms ssh-ed25519,ssh-mldsa44-ed25519@openssh.com'$
 
       describe('with a service that runs its own OpenSSH build', () => {
         const service = (options: string) => `
-eval "$(sed -n '/^function _pq_ssh_sshd()/,/^}/p' "$ADAPTIVE_SHELL/utils/bootstrap.sh")"
+eval "$(sed -n '/^function _pq_ssh_sshd()/,/^}/p' "$ADAPTIVE_SHELL/utils/bootstrap-ssh.sh")"
 mkdir -p "$HOME/opt/sbin"; printf '#!/bin/sh\\n' > "$HOME/opt/sbin/sshd"; chmod 755 "$HOME/opt/sbin/sshd"
 echo 'ssh-mldsa44-ed25519 NEW' > "$HOME/etc-ssh/custom.pub"; : > "$HOME/etc-ssh/custom"
 systemctl() {
@@ -433,7 +433,7 @@ bootstrap_step_pq_ssh`)
     })
 
     const mac = `
-eval "$(sed -n '/^function _pq_ssh_sshd()/,/^}/p' "$ADAPTIVE_SHELL/utils/bootstrap.sh")"
+eval "$(sed -n '/^function _pq_ssh_sshd()/,/^}/p' "$ADAPTIVE_SHELL/utils/bootstrap-ssh.sh")"
 host_pkg_manager() { echo brew; }
 SUPPORTED=0
 pm_install() { _bootstrap_exec "$@" && SUPPORTED=1; }
