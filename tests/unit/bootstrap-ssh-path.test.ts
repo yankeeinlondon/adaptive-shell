@@ -21,11 +21,12 @@ openssh() {
   done
 }
 _pq_ssh_capable_dir() { real__pq_ssh_capable_dir; }
+_pq_ssh_client_version() { real__pq_ssh_client_version "$@"; }
 EXTRA=""
 _pq_ssh_extra_dirs() { [ -z "$EXTRA" ] || echo "$EXTRA"; }
 # Only the basic utilities, so the host's own OpenSSH stays out of the way
 mkdir -p "$HOME/sys"
-for util in sh bash grep cat mkdir rm ln chmod head find mv tee env git readlink; do
+for util in sh bash grep cat mkdir rm ln chmod head find mv tee env git readlink sed awk tr; do
   printf '#!/bin/sh\\nexec "%s" "$@"\\n' "$(type -P "$util")" > "$HOME/sys/$util"
   chmod +x "$HOME/sys/$util"
 done
@@ -42,15 +43,15 @@ echo "ACTIVE: $(type -P ssh) $(type -P ssh-keygen)"
 ssh -Q key | grep mldsa
 echo "SOURCE: $(cat "$SHIM/../source")"
 [ -L "$SHIM/ssh-agent" ] && echo "LINKED"`, { host: 'mac' })
-        expect(result.stderr).toContain('/new')
-        expect(result.stderr).toMatch(/ssh\S* → \S+\/old\/ssh \S*\(OpenSSH_9\.9p2\)/)
-        expect(result.stderr).toContain('OpenSSH_10.3p1')
-        expect(result.stdout).toContain('ASKED: Run the SSH tools from')
+        expect(result.stderr).toContain('ssh runs OpenSSH 9.9, but 10.3 is installed')
+        expect(result.stderr).toMatch(/\/old comes before\s+\S+\/new on PATH/)
+        expect(result.stderr).toContain('OpenSSH 10.3 now runs first')
+        expect(result.stdout).not.toContain('ASKED')
         expect(result.stdout).toMatch(/ACTIVE: \S+\/adaptive\/ssh\/bin\/ssh \S+\/adaptive\/ssh\/bin\/ssh-keygen/)
         expect(result.stdout).toContain('ssh-mldsa44-ed25519\n')
         expect(result.stdout).toMatch(/SOURCE: \S+\/new\n/)
         expect(result.stdout).toContain('LINKED')
-        expect(result.stdout).toContain('INSTALLED: post-quantum SSH tools on PATH')
+        expect(result.stdout).toContain('INSTALLED: linked OpenSSH 10.3 ahead of the older copy on PATH')
       })
 
       it('does not replace the active tools when the candidate rejects the config', () => {
@@ -68,6 +69,7 @@ bootstrap_pq_ssh_precedence
 echo "ACTIVE: $(type -P ssh)"
 [ -e "$SHIM" ] || echo "NO SHIMS"`)
         expect(result.stderr).toContain('/example/config: line 4:')
+        expect(result.stderr).toContain('so the older copy stays first')
         expect(result.stdout).toMatch(/ACTIVE: \S+\/old\/ssh/)
         expect(result.stdout).toContain('NO SHIMS')
       })
@@ -79,9 +81,8 @@ PATH="$HOME/new:$HOME/old:$BASE_PATH"
 openssh first old ssh-keygen
 PATH="$HOME/first:$PATH"
 bootstrap_pq_ssh_precedence`)
-        expect(result.stderr).toMatch(/ssh-keygen\S* → \S+\/first\/ssh-keygen/)
-        expect(result.stderr).not.toMatch(/\bssh\S* → /)
-        expect(result.stderr).not.toMatch(/ssh-add\S* → /)
+        expect(result.stderr).toContain('ssh is OpenSSH 10.3, but ssh-keygen runs another version')
+        expect(result.stderr).toContain('all of OpenSSH 10.3 now runs first')
       })
 
       it('follows a hand-made link to the full install it belongs to', () => {
@@ -94,10 +95,7 @@ PATH="$HOME/local:$HOME/old:$BASE_PATH"
 bootstrap_pq_ssh_precedence
 echo "SOURCE: $(cat "$SHIM/../source")"
 echo "ACTIVE: $(type -P ssh-add)"`, { host: 'mac' })
-        expect(result.stderr).toMatch(/ssh-add\S* → \S+\/old\/ssh-add/)
-        expect(result.stderr).toMatch(/scp\S* → \S+\/old\/scp/)
-        expect(result.stderr).not.toMatch(/\bssh\S* → /)
-        expect(result.stderr).not.toMatch(/ssh-keygen\S* → /)
+        expect(result.stderr).toContain('ssh is OpenSSH 10.3, but ssh-add and 4 more run another version')
         expect(result.stdout).toMatch(/SOURCE: \S+\/brew\/opt\/openssh\/bin\n/)
         expect(result.stdout).toMatch(/ACTIVE: \S+\/adaptive\/ssh\/bin\/ssh-add/)
       })
@@ -108,19 +106,8 @@ openssh old old ssh; openssh brew pq ssh ssh-add
 EXTRA="$HOME/brew"; PATH="$HOME/old:$BASE_PATH"
 bootstrap_pq_ssh_precedence
 echo "ACTIVE: $(type -P ssh-add)"`, { host: 'mac' })
-        expect(result.stderr).toMatch(/ssh-add\S* → not on PATH/)
+        expect(result.stderr).toContain('ssh runs OpenSSH 9.9, but 10.3 is installed')
         expect(result.stdout).toMatch(/ACTIVE: \S+\/adaptive\/ssh\/bin\/ssh-add/)
-      })
-
-      it('leaves a follow-up and changes nothing when declined', () => {
-        const result = runPqStep(`${fakes}
-openssh old old ssh; openssh new pq ssh
-PATH="$HOME/old:$HOME/new:$BASE_PATH"
-confirm() { return 1; }
-bootstrap_pq_ssh_precedence
-[ -e "$SHIM" ] || echo "NO SHIMS"`)
-        expect(result.stdout).toContain('NO SHIMS')
-        expect(result.stdout).toMatch(/TODO: put \S+\/new before older OpenSSH copies in PATH/)
       })
 
       it.each([
@@ -128,7 +115,7 @@ bootstrap_pq_ssh_precedence
         ['no copy supports the keys', 'openssh old old ssh; PATH="$HOME/old:$BASE_PATH"']
       ])('says nothing when %s', (_, setup) => {
         const result = runPqStep(`${fakes}\n${setup}\nbootstrap_pq_ssh_precedence; echo "CODE: $?"`)
-        expect(result.stderr).not.toContain('WARN')
+        expect(result.stderr).not.toContain('⚠')
         expect(result.stdout).toContain('CODE: 0')
         expect(result.stdout).not.toContain('ASKED')
       })
@@ -138,9 +125,8 @@ bootstrap_pq_ssh_precedence
 openssh old old ssh; openssh new pq ssh
 PATH="$HOME/old:$HOME/new:$BASE_PATH"
 bootstrap_pq_ssh_precedence > /dev/null 2>&1
-confirm() { echo "ASKED AGAIN"; }
 bootstrap_pq_ssh_precedence`)
-        expect(result.stdout).not.toContain('ASKED AGAIN')
+        expect(result.stderr).toBe('')
       })
 
       it('stops using its links once the linked OpenSSH is removed', () => {
@@ -165,8 +151,9 @@ bootstrap_step_pq_ssh
 "$SHIM/ssh-keygen" -t x`, { host: 'windows' })
         expect(result.stdout).toContain('SCRIPT')
         expect(result.stdout).toMatch(/Program Files\/OpenSSH\/ssh-keygen -t x/)
-        expect(result.stdout).toMatch(/TODO: make Git use it: git config --global core\.sshCommand "\S+\/Program Files\/OpenSSH\/ssh"/)
-        expect(result.stderr).toContain('already enabled')
+        expect(result.calls).toContainEqual(expect.stringMatching(/^git config --global core\.sshCommand \S+\/Program Files\/OpenSSH\/ssh$/))
+        expect(result.stderr).toContain('git uses it too')
+        expect(result.stderr).toContain('OpenSSH 10.3, with post-quantum keys')
       })
 
       it('records the physical installation path on Windows', () => {
@@ -197,8 +184,8 @@ _pq_ssh_sshd() { return 1; }
 user_key
 bootstrap_step_pq_ssh`, { host: 'mac' })
         expect(result.calls).toEqual([])
-        expect(result.stdout).toContain('INSTALLED: post-quantum SSH tools on PATH\n')
-        expect(result.stderr).toContain('already enabled')
+        expect(result.stdout).toContain('INSTALLED: linked OpenSSH 10.3 ahead of the older copy on PATH\n')
+        expect(result.stderr).toContain('OpenSSH 10.3, with post-quantum keys')
       })
 
       it('puts a fresh upgrade first without asking again', () => {
@@ -207,12 +194,13 @@ openssh old old ssh
 EXTRA="$HOME/brew"; PATH="$HOME/old:$BASE_PATH"
 pq_ssh_supported() { real_pq_ssh_supported; }
 host_pkg_manager() { echo brew; }
+MOCK_COMMANDS="$MOCK_COMMANDS brew "
 pm_install() { _bootstrap_exec "$@" && openssh brew pq ssh ssh-keygen; }
 _pq_ssh_sshd() { return 1; }
 bootstrap_step_pq_ssh`, { host: 'mac' })
-        expect(result.calls).toEqual(['brew openssh', expect.stringContaining('ssh-keygen -t mldsa44-ed25519')])
-        expect(result.stdout.match(/ASKED/g)).toHaveLength(1)
-        expect(result.stdout).toContain('INSTALLED: post-quantum SSH tools on PATH OpenSSH upgrade')
+        expect(result.calls).toEqual(['brew openssh', expect.stringContaining('ssh-keygen -q -t mldsa44-ed25519')])
+        expect(result.stdout).not.toContain('ASKED')
+        expect(result.stdout).toContain('INSTALLED: linked OpenSSH 10.3 ahead of the older copy on PATH upgraded OpenSSH to 10.3')
       })
     })
   })

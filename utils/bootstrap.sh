@@ -61,7 +61,6 @@ BOOTSTRAP_AI_AGENTS=(claude codex opencode agy pi)
 # Outcome tracking for the end-of-run summary.
 BOOTSTRAP_INSTALLED=()
 BOOTSTRAP_FAILED=()
-BOOTSTRAP_SSH_DIAGNOSTICS=()
 # Manual follow-ups the bootstrap could not do itself.
 BOOTSTRAP_TODO=()
 
@@ -2170,6 +2169,155 @@ function _bootstrap_highlight_paths() {
     printf '%s' "${out}"
 }
 
+# Summary entries, each prefixed with the step that recorded it.
+BOOTSTRAP_SUMMARY_CHANGED=()
+BOOTSTRAP_SUMMARY_FAILED=()
+BOOTSTRAP_SUMMARY_NEXT=()
+
+# _bootstrap_wrap <first prefix> <next prefix> <text>
+#
+# Prints the text word-wrapped to 80 columns, the first line after the first
+# prefix and the rest after the next prefix. `{{TAG}}` markers take no width.
+function _bootstrap_wrap() {
+    local -r first="${1}" next="${2}"
+    awk -v first="${first}" -v next_prefix="${next}" -v width="${BOOTSTRAP_WIDTH:-80}" '
+        function visible(text,  plain) {
+            plain = text
+            gsub(/\{\{[A-Z_]+\}\}/, "", plain)
+            return length(plain)
+        }
+        {
+            line = first
+            used = visible(first)
+            empty = 1
+            rest = $0
+            gap = ""
+            # Runs of spaces between words are kept, so aligned columns stay aligned
+            while (rest != "") {
+                if (match(rest, /^ +/)) {
+                    gap = substr(rest, 1, RLENGTH)
+                    rest = substr(rest, RLENGTH + 1)
+                    continue
+                }
+                match(rest, /^[^ ]+/)
+                word = substr(rest, 1, RLENGTH)
+                rest = substr(rest, RLENGTH + 1)
+                sep = empty ? "" : gap
+                w = visible(word)
+                if (!empty && used + length(sep) + w > width) {
+                    print line
+                    line = next_prefix
+                    used = visible(next_prefix)
+                    sep = ""
+                }
+                line = line sep word
+                used += length(sep) + w
+                empty = 0
+                gap = ""
+            }
+            print line
+        }
+    ' <<< "${3}"
+}
+
+# _bootstrap_summary_text <changed|failed> <entry>
+#
+# Prints a summary entry as a phrase. Steps record most installs by name, so
+# a bare name becomes "installed <name>" or "couldn't install <name>"; an entry
+# that already starts with what happened is printed as it is.
+function _bootstrap_summary_text() {
+    local -r kind="${1}" entry="${2}"
+    case "${entry}" in
+        archived\ * | added\ * | created\ * | upgraded\ * | updated\ * | removed\ * | deleted\ * | \
+            linked\ * | replaced\ * | restored\ * | set\ * | switched\ * | installed\ * | couldn\'t\ *)
+            printf '%s\n' "${entry}"
+            return 0
+            ;;
+    esac
+    local what
+    case "${entry}" in
+        "login shell -> "*) what="set the login shell to ${entry#"login shell -> "}" ;;
+        "Starship prompt") what="set up the Starship prompt" ;;
+        "zsh config (.zshrc)") what="set up ~/.zshrc" ;;
+        *) what="install ${entry}" ;;
+    esac
+    if [ "${kind}" = failed ]; then
+        printf "couldn't %s\n" "${what}"
+    elif [ "${what#install }" != "${what}" ]; then
+        printf 'installed %s\n' "${what#install }"
+    else
+        printf '%s\n' "${what}"
+    fi
+}
+
+# _bootstrap_run_step <name> <function> [args...]
+#
+# Runs one bootstrap step and files what it recorded in the summary under the
+# step's name.
+function _bootstrap_run_step() {
+    local -r name="${1}"
+    shift
+    local -r installed="${#BOOTSTRAP_INSTALLED[@]}" failed="${#BOOTSTRAP_FAILED[@]}" todo="${#BOOTSTRAP_TODO[@]}"
+    local rc=0 i
+    "$@" || rc=$?
+    for ((i = installed; i < ${#BOOTSTRAP_INSTALLED[@]}; i++)); do
+        BOOTSTRAP_SUMMARY_CHANGED+=("$(_bootstrap_summary_entry "${name}" "$(_bootstrap_summary_text changed "${BOOTSTRAP_INSTALLED[${i}]}")")")
+    done
+    for ((i = failed; i < ${#BOOTSTRAP_FAILED[@]}; i++)); do
+        BOOTSTRAP_SUMMARY_FAILED+=("$(_bootstrap_summary_entry "${name}" "$(_bootstrap_summary_text failed "${BOOTSTRAP_FAILED[${i}]}")")")
+    done
+    for ((i = todo; i < ${#BOOTSTRAP_TODO[@]}; i++)); do
+        BOOTSTRAP_SUMMARY_NEXT+=("$(_bootstrap_summary_entry "${name}" "${BOOTSTRAP_TODO[${i}]}")")
+    done
+    return "${rc}"
+}
+
+# _bootstrap_summary_entry <step> <text>
+#
+# Prints a summary entry prefixed with its step, unless the text already names
+# the step as a word, as in "installed Rust" from the Rust step.
+function _bootstrap_summary_entry() {
+    case " ${2} " in
+        *" ${1} "*) printf '%s\n' "${2}" ;;
+        *) printf '%s: %s\n' "${1}" "${2}" ;;
+    esac
+}
+
+# _bootstrap_summary_block <mark> <title> [entry...]
+#
+# Prints one block of the summary: its mark and title, then each entry as a
+# bullet wrapped to 80 columns. Prints nothing without entries.
+function _bootstrap_summary_block() {
+    local -r mark="${1}" title="${2}"
+    shift 2
+    [ "$#" -gt 0 ] || return 0
+    local entry text
+    text="    ${mark} ${title}"
+    for entry in "$@"; do
+        text="${text}"$'\n'"$(_bootstrap_wrap "        {{DIM}}•{{RESET}} " "          " "$(_bootstrap_highlight_paths "${entry}")")"
+    done
+    logc "${text}"
+}
+
+# _bootstrap_summary
+#
+# Prints the end-of-run summary: what changed, what failed and the follow-ups
+# the steps asked for, each under the step that reported it. Returns non-zero
+# when something failed.
+function _bootstrap_summary() {
+    logc ""
+    logc "{{BOLD}}Summary{{RESET}} {{DIM}}· $(uname -n 2> /dev/null || hostname){{RESET}}"
+    if [ "${#BOOTSTRAP_SUMMARY_CHANGED[@]}" -eq 0 ] && [ "${#BOOTSTRAP_SUMMARY_FAILED[@]}" -eq 0 ] \
+        && [ "${#BOOTSTRAP_SUMMARY_NEXT[@]}" -eq 0 ]; then
+        logc "    {{GREEN}}✓{{RESET}} nothing needed changing"
+        return 0
+    fi
+    _bootstrap_summary_block "{{GREEN}}✓{{RESET}}" "changed" ${BOOTSTRAP_SUMMARY_CHANGED[@]+"${BOOTSTRAP_SUMMARY_CHANGED[@]}"}
+    _bootstrap_summary_block "{{RED}}✗{{RESET}}" "failed" ${BOOTSTRAP_SUMMARY_FAILED[@]+"${BOOTSTRAP_SUMMARY_FAILED[@]}"}
+    _bootstrap_summary_block "{{CYAN}}→{{RESET}}" "next" ${BOOTSTRAP_SUMMARY_NEXT[@]+"${BOOTSTRAP_SUMMARY_NEXT[@]}"}
+    [ "${#BOOTSTRAP_SUMMARY_FAILED[@]}" -eq 0 ]
+}
+
 # _bootstrap_list <item> [<item> ...]
 #
 # Logs each item as an indented bullet.
@@ -2680,38 +2828,20 @@ function adaptive_bootstrap_run() {
 
     _bootstrap_refresh_path
 
-    bootstrap_step_starship
-    bootstrap_step_shell "${1-${BASH_VERSION}}"
-    bootstrap_step_build_tools
-    bootstrap_step_core_utils
-    bootstrap_step_uv
-    bootstrap_step_javascript
-    bootstrap_step_rust
-    _bootstrap_offer_just
-    bootstrap_step_neovim
-    _bootstrap_offer_luacheck
-    bootstrap_step_ai_agents
-    bootstrap_step_pq_ssh
+    _bootstrap_run_step "Prompt" bootstrap_step_starship
+    _bootstrap_run_step "Shell" bootstrap_step_shell "${1-${BASH_VERSION}}"
+    _bootstrap_run_step "Build tools" bootstrap_step_build_tools
+    _bootstrap_run_step "Core utilities" bootstrap_step_core_utils
+    _bootstrap_run_step "Python" bootstrap_step_uv
+    _bootstrap_run_step "JavaScript" bootstrap_step_javascript
+    _bootstrap_run_step "Rust" bootstrap_step_rust
+    _bootstrap_run_step "just" _bootstrap_offer_just
+    _bootstrap_run_step "Neovim" bootstrap_step_neovim
+    _bootstrap_run_step "Neovim" _bootstrap_offer_luacheck
+    _bootstrap_run_step "AI agents" bootstrap_step_ai_agents
+    _bootstrap_run_step "SSH" bootstrap_step_pq_ssh
 
-    if [ "${#BOOTSTRAP_INSTALLED[@]}" -gt 0 ] || [ "${#BOOTSTRAP_FAILED[@]}" -gt 0 ] || [ "${#BOOTSTRAP_TODO[@]}" -gt 0 ]; then
-        logc ""
-    fi
-    if [ "${#BOOTSTRAP_INSTALLED[@]}" -gt 0 ]; then
-        logc "{{GREEN}}Installed:{{RESET}} $(_bootstrap_join "${BOOTSTRAP_INSTALLED[@]}")"
-    fi
-    if [ "${#BOOTSTRAP_FAILED[@]}" -gt 0 ]; then
-        logc "{{RED}}Failed:{{RESET}} $(_bootstrap_join "${BOOTSTRAP_FAILED[@]}")"
-        if [ "${#BOOTSTRAP_SSH_DIAGNOSTICS[@]}" -gt 0 ]; then
-            printf '%s\n' "${BOOTSTRAP_SSH_DIAGNOSTICS[@]}" | sed 's/^/    /' >&2
-        fi
-    fi
-    if [ "${#BOOTSTRAP_TODO[@]}" -gt 0 ]; then
-        local item
-        logc "    {{BOLD}}{{YELLOW}}TODO:{{RESET}}\n"
-        for item in "${BOOTSTRAP_TODO[@]}"; do
-            logc "    - $(_bootstrap_highlight_paths "${item}")"
-        done
-    fi
+    _bootstrap_summary
     [ "${#BOOTSTRAP_FAILED[@]}" -eq 0 ]
 }
 

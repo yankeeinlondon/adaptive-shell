@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'fs
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { isShellAvailable } from '../helpers'
-import { REPO_ROOT, runBootstrap } from '../helpers/bootstrap'
+import { REPO_ROOT, runBootstrap, bootstrapSummary } from '../helpers/bootstrap'
 import { PROMPT } from '../helpers/bootstrap-hosts'
 import { isWindows } from '../helpers/platform'
 
@@ -818,7 +818,7 @@ ${runRustAndJust}`
         'ASKED: Install just (command runner)?',
       ])
       expect(result.calls).toEqual(['cargo binstall --no-confirm just'])
-      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: Rust, cargo-binstall, just')
+      expect(bootstrapSummary(result.stderr).changed).toEqual(['installed Rust', 'Rust: installed cargo-binstall', 'installed just'])
     })
 
     it.each([
@@ -838,7 +838,7 @@ ${runRustAndJust}`
 
       expect(result.code).toBe(0)
       expect(result.calls.some(call => call.includes(install))).toBe(true)
-      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: just')
+      expect(bootstrapSummary(result.stderr).changed).toEqual(['installed just'])
     })
 
     it('uses the official installer if the host package is unavailable', () => {
@@ -952,7 +952,7 @@ ${runCoreStep}`
         'sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y nala',
         'sudo nala install -y fzf',
       ])
-      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: Nala, fzf (fuzzy finder)')
+      expect(bootstrapSummary(result.stderr).changed).toEqual(['Core utilities: installed Nala', 'Core utilities: installed fzf (fuzzy finder)'])
     })
 
     it.each([['debian', true], ['linuxmint', false]])('reports existing Nala only on supported distros (%s)', (distro, reported) => {
@@ -993,7 +993,7 @@ ${runCoreStep}`
       })
 
       expect(result.code).toBe(1)
-      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Failed: Nala')
+      expect(bootstrapSummary(result.stderr).failed).toEqual(["Core utilities: couldn't install Nala"])
       expect(result.calls).toEqual(['apt-get update', 'env DEBIAN_FRONTEND=noninteractive apt-get install -y nala'])
     })
   })
@@ -1068,7 +1068,7 @@ ${runUvStep}`
 
       expect(result.code).toBe(0)
       expect(result.calls.some(command => command.includes(call))).toBe(true)
-      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: uv')
+      expect(bootstrapSummary(result.stderr).changed).toEqual(['Python: installed uv'])
       if (host === 'windows') {
         expect(result.stdout).toContain('INSTALL_DIR=C:/Users/test/.local/bin\n')
       } else if (host !== 'nixos') {
@@ -1083,7 +1083,7 @@ ${runUvStep}`
       })
 
       expect(result.code).toBe(1)
-      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Failed: uv')
+      expect(bootstrapSummary(result.stderr).failed).toEqual(["Python: couldn't install uv"])
     })
   })
 
