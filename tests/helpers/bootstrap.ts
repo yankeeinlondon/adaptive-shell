@@ -95,6 +95,10 @@ ${script}
       ADAPTIVE_SHELL: REPO_ROOT,
       ADAPTIVE_PKG_MANAGER: '',
       ADAPTIVE_OS_RELEASE: join(workDir, 'os-release'),
+      // Tests may themselves run in a Rex terminal, which adds a prompt
+      TERM: process.env.TERM === 'xterm-rex' ? 'xterm-256color' : process.env.TERM,
+      TERM_PROGRAM: '',
+      REX_BLOCK: '',
       // Git Bash copies files on `ln -s` unless told to make real links
       ...(isWindows ? { MSYS: 'winsymlinks:nativestrict' } : {}),
       ...env

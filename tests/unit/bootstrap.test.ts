@@ -1261,7 +1261,7 @@ has_function edit_prompt
       const result = runPromptEdit()
       expect(result.status).toBe(0)
       expect(result.stdout).toContain('PROMPT: Enable Ctrl+X Ctrl+E')
-      expect(result.stderr).toContain('11. Prompt editing')
+      expect(result.stderr).toContain('12. Prompt editing')
       expect(result.stderr).toContain('for this and future interactive shells')
       expect(result.stderr).toMatch(/Cmd\+E (shell binding is ready|uses Bash's edit-and-execute binding)/)
       expect(existsSync(join(home, '.adaptive-prompt-edit'))).toBe(true)
@@ -1269,7 +1269,7 @@ has_function edit_prompt
       const next = runPromptEdit({ offer: false })
       expect(next.status).toBe(0)
       expect(next.stdout).toBe('')
-      expect(next.stderr).not.toContain('11. Prompt editing')
+      expect(next.stderr).not.toContain('12. Prompt editing')
     })
 
     it('skips the offer when zoxide is installed', () => {

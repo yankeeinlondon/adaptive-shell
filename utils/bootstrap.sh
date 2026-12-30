@@ -15,6 +15,7 @@
 #   8. Neovim and Tree-sitter CLI
 #   9. a set of AI agent CLIs (only when `curl` is available)
 #  10. post-quantum SSH keys
+#  11. the Rex server (only in a Rex session)
 #
 # Everything here is written for bash 3.2+ and runs in a bash child
 # process -- `adaptive.sh` may be sourced from zsh, but the install logic
@@ -51,6 +52,8 @@ source "${UTILS}/detection.sh"
 source "${UTILS}/env.sh"
 # shellcheck source="./bootstrap-ssh.sh"
 source "${UTILS}/bootstrap-ssh.sh"
+# shellcheck source="./rex.sh"
+source "${UTILS}/rex.sh"
 
 # The core utilities offered by the bootstrap, in install order.
 BOOTSTRAP_CORE_UTILS=(curl git wget fzf gh eza dust jq fx rg)
@@ -2807,11 +2810,252 @@ function bootstrap_step_ai_agents() {
     fi
 }
 
+# ---------------------------------------------------------------------------
+# Rex server
+# ---------------------------------------------------------------------------
+
+# _rex_node_name
+#
+# Prints the Tailscale name for this host's Rex server, `{hostname}-rex`, as a
+# DNS label of at most 63 characters.
+function _rex_node_name() {
+    local name
+    name="$(uname -n 2> /dev/null || hostname)"
+    name="$(printf '%s' "${name%%.*}" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -cs 'a-z0-9-' '-')"
+    name="${name:0:59}"
+    while [[ "${name}" == -* ]]; do name="${name#-}"; done
+    while [[ "${name}" == *- ]]; do name="${name%-}"; done
+    printf '%s\n' "${name:-host}-rex"
+}
+
+# install_rex_for_host
+#
+# Installs Rex so that the host's package manager keeps it up to date. On Linux
+# the official installer registers Rex's package repository with apt, dnf, yum,
+# zypper, pacman or apk, and only installs a bare binary where none of them can.
+# The `rex` package in the distributions' own repositories is another program.
+function install_rex_for_host() {
+    rex_installed && return 0
+
+    local mgr
+    mgr="$(host_pkg_manager)" || mgr=""
+    if is_mac; then
+        if [ "${mgr}" != "brew" ]; then
+            _ssh_next "install Homebrew, or download Rex from https://superlogical.com/rex/download"
+            return 1
+        fi
+        _ssh_note "installing {{BOLD}}{{BLUE}}Rex{{RESET}} {{DIM}}(brew: rex-app){{RESET}}"
+        _bootstrap_exec brew install --cask rex-app < /dev/null || return 1
+    elif is_windows; then
+        if [ "${mgr}" != "winget" ]; then
+            _ssh_next "install winget, or download Rex from https://superlogical.com/rex/download"
+            return 1
+        fi
+        _ssh_note "installing {{BOLD}}{{BLUE}}Rex{{RESET}} {{DIM}}(winget: Superlogical.RexServer.Preview){{RESET}}"
+        # Fails when the source was already added
+        _bootstrap_exec winget source add --name rex --arg https://pkgs.superlogical.com/rex/winget \
+            --type Microsoft.Rest --explicit --accept-source-agreements < /dev/null || true
+        _bootstrap_exec winget install --exact --id Superlogical.RexServer.Preview --source rex --silent \
+            --accept-source-agreements --accept-package-agreements --disable-interactivity < /dev/null || return 1
+    elif [ "${mgr}" = "nix" ]; then
+        _ssh_note "installing {{BOLD}}{{BLUE}}Rex{{RESET}} {{DIM}}(nix flake){{RESET}}"
+        _bootstrap_exec nix --extra-experimental-features "nix-command flakes" profile "$(_nix_profile_verb)" \
+            "https://pkgs.superlogical.com/rex/nix/stable.tar.gz" < /dev/null || return 1
+    else
+        _ssh_note "installing {{BOLD}}{{BLUE}}Rex{{RESET}} {{DIM}}(${mgr:-official installer}, from Rex's package repository){{RESET}}"
+        _run_remote_script "https://pkgs.superlogical.com/rex/install.sh" sh < /dev/null || return 1
+    fi
+
+    _bootstrap_refresh_path
+    hash -r 2> /dev/null || true
+    rex_installed
+}
+
+# _rex_persist_tailscale <node>
+#
+# Makes the systemd user service start the Rex server with Tailscale on, using
+# a drop-in that adds the flags to the command the service already runs.
+function _rex_persist_tailscale() {
+    local -r node="${1:?node missing in call to _rex_persist_tailscale}"
+    local -r dir="${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user/rex.service.d"
+    local command tmp rc=0
+    command="$(_rex_service_command user)"
+    [ -n "${command}" ] || return 1
+    _rex_command_has_tailscale "${command}" && return 0
+
+    command="${command} --tailscale"
+    case "${command}" in
+        *--tailscale-hostname*) ;;
+        *) command="${command} --tailscale-hostname ${node}" ;;
+    esac
+    tmp="$(mktemp "${TMPDIR:-/tmp}/adaptive-rex.XXXXXX")" || return 1
+    # The empty ExecStart clears the packaged command
+    printf '[Service]\nExecStart=\nExecStart=%s\n' "${command}" > "${tmp}"
+    _bootstrap_exec mkdir -p "${dir}" &&
+        _bootstrap_exec cp "${tmp}" "${dir}/zz-adaptive-tailscale.conf" &&
+        _bootstrap_exec chmod 644 "${dir}/zz-adaptive-tailscale.conf" || rc=1
+    rm -f "${tmp}"
+    return "${rc}"
+}
+
+# _rex_join_tailnet <node>
+#
+# Turns Tailscale on in the running Rex server, without a restart that would
+# end its sessions, and makes sure the node is called `node`.
+function _rex_join_tailnet() {
+    local -r node="${1:?node missing in call to _rex_join_tailnet}"
+    local name="" attempt
+    if ! _bootstrap_exec rex server tailscale on --hostname "${node}" < /dev/null; then
+        _ssh_next "turn Tailscale on for Rex with: rex server tailscale on --hostname ${node}"
+        return 0
+    fi
+    # A node that has signed in before needs a moment to connect
+    for attempt in 1 2 3 4 5; do
+        name="$(_rex_tailscale_name)" && break
+        [ "${attempt}" -eq 5 ] || sleep "${ADAPTIVE_REX_POLL_SECONDS:-1}"
+    done
+    if [ -z "${name}" ]; then
+        _ssh_next "sign the Rex node ${node} in to Tailscale with: rex server tailscale login"
+    elif [ "${name%%.*}" != "${node}" ] &&
+        ! _bootstrap_exec rex server tailscale rename "${node}" < /dev/null; then
+        _ssh_next "rename the Rex node with: rex server tailscale rename ${node}"
+    fi
+}
+
+# configure_rex_server [node]
+#
+# Sets the Rex server up to start with the machine, with a Tailscale node when
+# a name for it is given. Returns 2 when a follow-up is left to the user.
+function configure_rex_server() {
+    local -r node="${1:-}"
+    local service
+    service="$(_rex_service)" || service=""
+
+    if is_windows; then
+        # Registers a service, which needs an administrator and asks for the
+        # account's password
+        if [ -n "${node}" ]; then
+            _bootstrap_exec rex server install -- --tailscale --tailscale-hostname "${node}" || return 1
+            _rex_join_tailnet "${node}"
+        else
+            _bootstrap_exec rex server install || return 1
+        fi
+        return 0
+    fi
+    if is_mac; then
+        _ssh_next "open the Rex app, which runs the server on macOS, and add it to Login Items in System Settings"
+        [ -z "${node}" ] || _ssh_next "turn Tailscale on in the Rex app and name the node ${node}"
+        return 2
+    fi
+    if ! has_command "systemctl"; then
+        if ! has_command "rc-update"; then
+            _ssh_next "start the Rex server at boot with: rex server start (this host has neither systemd nor OpenRC)"
+            return 2
+        fi
+        _bootstrap_privileged rc-update add rex default || return 1
+        _bootstrap_privileged rc-service rex start || return 1
+        [ -z "${node}" ] ||
+            _ssh_next "add --tailscale --tailscale-hostname ${node} to the server flags of the OpenRC service rex"
+        return 0
+    fi
+    if [ "${service}" = "system" ]; then
+        # A shared server may have other users; only enable it
+        _bootstrap_privileged systemctl enable rex.service || return 1
+        if [ -n "${node}" ] && ! _rex_command_has_tailscale "$(_rex_service_command system)"; then
+            _ssh_next "add --tailscale --tailscale-hostname ${node} to ExecStart with: systemctl edit rex.service"
+            return 2
+        fi
+        return 0
+    fi
+
+    export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    _bootstrap_exec rex server install < /dev/null || return 1
+    _rex_lingers || _bootstrap_privileged loginctl enable-linger "$(id -un)" || return 1
+    _bootstrap_exec systemctl --user daemon-reload || return 1
+    if [ -n "${node}" ]; then
+        _rex_persist_tailscale "${node}" || return 1
+        _bootstrap_exec systemctl --user daemon-reload || return 1
+    fi
+    # `rex server install` only enables the socket
+    _bootstrap_exec systemctl --user enable rex.service || return 1
+    # Leaves a server that is already running, and its sessions, alone
+    _bootstrap_exec rex server start < /dev/null || return 1
+    [ -z "${node}" ] || _rex_join_tailnet "${node}"
+}
+
+# _bootstrap_setup_rex [node]
+#
+# Configures the Rex server and records the outcome.
+function _bootstrap_setup_rex() {
+    local rc=0
+    configure_rex_server "${1:-}" || rc=$?
+    [ "${rc}" -ne 2 ] || return 0
+    if [ "${rc}" -eq 0 ] && rex_server_starts_with_machine; then
+        _ssh_ok "the Rex server now starts with the machine"
+        BOOTSTRAP_INSTALLED+=("set the Rex server to start with the machine")
+    else
+        _ssh_fail "couldn't set the Rex server to start with the machine"
+        BOOTSTRAP_FAILED+=("couldn't set the Rex server to start with the machine")
+    fi
+}
+
+# bootstrap_step_rex
+#
+# Step 11: in a Rex session, offers to install the Rex server or to make an
+# installed one start with the machine.
+function bootstrap_step_rex() {
+    logc "\n{{BOLD}}11. Rex{{RESET}}"
+    if ! is_rex; then
+        _ssh_note "skipped: this is not a Rex session"
+        return 0
+    fi
+    if rex_server_starts_with_machine; then
+        _ssh_ok "the Rex server starts with the machine"
+        return 0
+    fi
+
+    local node="" name
+    if ! runs_rex_server; then
+        _ssh_warn "this is a Rex session, but the host does not run the Rex server"
+        if is_nixos; then
+            _ssh_next "add the Rex flake and services.rex.enable to /etc/nixos/configuration.nix to run the Rex server"
+            return 0
+        fi
+        confirm "Install the Rex server?" || return 0
+        name="$(_rex_node_name)"
+        ! confirm "Give it its own Tailscale node, ${name}?" || node="${name}"
+        if ! install_rex_for_host; then
+            _ssh_fail "couldn't install Rex"
+            BOOTSTRAP_FAILED+=("couldn't install Rex")
+            return 0
+        fi
+        _bootstrap_setup_rex "${node}"
+        return 0
+    fi
+
+    _ssh_warn "Rex is installed but not set up to start with the machine"
+    if is_nixos; then
+        _ssh_next "set services.rex.enable in /etc/nixos/configuration.nix to start the Rex server at boot"
+        return 0
+    fi
+    confirm "Start the Rex server with the machine?" || return 0
+    if runs_rex_server_with_tailscale; then
+        # Keep the name the node already has
+        node="$(_rex_tailscale_name "$(_rex_service)")"
+        node="${node%%.*}"
+    elif [ -d "${XDG_STATE_HOME:-${HOME}/.local/state}/rex/tsnet" ]; then
+        # Tailscale was on before, and went off when the server last stopped
+        name="$(_rex_node_name)"
+        ! confirm "Turn its Tailscale node back on as ${name}?" || node="${name}"
+    fi
+    _bootstrap_setup_rex "${node}"
+}
+
 # adaptive_bootstrap_run [running_bash_version]
 #
 # Runs the interactive first-run setup for Starship, the login shell,
 # build tools, core utilities, uv, JavaScript, Rust, just, Neovim, Tree-sitter CLI,
-# AI agents and post-quantum SSH. Returns non-zero when a requested step fails.
+# AI agents, post-quantum SSH and the Rex server. Returns non-zero when a requested step fails.
 function adaptive_bootstrap_run() {
     local where
     # ssh and the installers run commands through $SHELL
@@ -2840,6 +3084,7 @@ function adaptive_bootstrap_run() {
     _bootstrap_run_step "Neovim" _bootstrap_offer_luacheck
     _bootstrap_run_step "AI agents" bootstrap_step_ai_agents
     _bootstrap_run_step "SSH" bootstrap_step_pq_ssh
+    _bootstrap_run_step "Rex" bootstrap_step_rex
 
     _bootstrap_summary
     [ "${#BOOTSTRAP_FAILED[@]}" -eq 0 ]

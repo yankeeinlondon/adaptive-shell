@@ -46,6 +46,8 @@ source "${UTILS}/functions.sh"
 source "${UTILS}/lists.sh"
 # shellcheck source="./utils/detection.sh"
 source "${UTILS}/detection.sh"
+# shellcheck source="./utils/rex.sh"
+source "${UTILS}/rex.sh"
 # shellcheck source="./utils/link.sh"
 source "${UTILS}/link.sh"
 
