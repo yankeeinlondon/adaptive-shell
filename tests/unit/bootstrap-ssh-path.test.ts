@@ -134,7 +134,7 @@ bootstrap_pq_ssh_precedence`)
 openssh old old ssh; openssh new pq ssh
 PATH="$HOME/old:$HOME/new:$BASE_PATH"
 bootstrap_pq_ssh_precedence > /dev/null 2>&1
-rm -r "$HOME/new"
+mv "$HOME/new" "$HOME/removed"
 PATH="$HOME/old:$BASE_PATH"
 use_adaptive_editor_paths
 echo "ACTIVE: $(type -P ssh)"`)
