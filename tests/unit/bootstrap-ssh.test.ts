@@ -100,6 +100,7 @@ etc-ssh/ssh_host_mldsa44_ed25519_key_old.pub=ssh-mldsa44-ed25519@openssh.com OLD
 
       it('keeps the host key of a server older than the client', () => {
         const result = runPqStep(`${experimental}
+_pq_ssh_sshd_version() { echo 10.2; }
 SETTINGS='PubkeyAcceptedAlgorithms ssh-ed25519,ssh-mldsa44-ed25519@openssh.com'${show}`)
         expect(result.calls.join('\n')).not.toMatch(/sudo mv|systemctl/)
         expect(result.stdout).toContain('ssh_host_mldsa44_ed25519_key.pub=ssh-mldsa44-ed25519@openssh.com OLD')

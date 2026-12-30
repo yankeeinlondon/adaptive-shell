@@ -137,6 +137,7 @@ unset SSH_AUTH_SOCK GIT_SSH_COMMAND GIT_SSH
 ssh() { [ "$1" = -G ] || command ssh "$@"; }
 _pq_ssh_sshd() { echo /usr/sbin/sshd; }
 host_pkg_manager() { echo apt; }
+distro() { echo Ubuntu; }
 # OFFERED is the OpenSSH version apt offers, unknown when empty
 OFFERED=""
 _pq_ssh_package_query() {
