@@ -40,6 +40,58 @@ describe('aliases.sh', () => {
     `, { timeout: 10000 })
   }
 
+  describe.skipIf(!isShellAvailable('zsh'))('schedule_eza_completions()', () => {
+    /** Runs the prompt hooks as zsh would, then prints what completes `__eza`. */
+    const PROMPT = `
+      for hook in $precmd_functions; do $hook; done
+      print -r -- "completer:\${_comps[__eza]} hooks:\${#precmd_functions}"
+    `
+
+    it('survives a compinit that runs later in .zshrc, and runs once', () => {
+      const result = runWithFakeEza('zsh', `
+        autoload -Uz compinit && compinit -u -D
+        compdef _fake_eza eza
+        schedule_eza_completions
+        compinit -u -D
+        compdef _fake_eza eza
+        ${PROMPT}
+      `)
+      expect(result.code).toBe(0)
+      expect(result.stdout).toBe('completer:_fake_eza hooks:0')
+    })
+
+    it('completes file names when eza has no completions', () => {
+      const result = runWithFakeEza('zsh', `
+        autoload -Uz compinit && compinit -u -D
+        unset '_comps[eza]'
+        schedule_eza_completions
+        ${PROMPT}
+      `)
+      expect(result.code).toBe(0)
+      expect(result.stdout).toBe('completer:_files hooks:0')
+    })
+
+    it('schedules nothing without eza', () => {
+      const result = runWithFakeEza('zsh', `
+        has_command() { return 1; }
+        schedule_eza_completions
+        print -r -- "hooks:\${#precmd_functions}"
+      `)
+      expect(result.code).toBe(0)
+      expect(result.stdout).toBe('hooks:0')
+    })
+
+    it('does nothing when compinit never ran', () => {
+      const result = runWithFakeEza('zsh', `
+        schedule_eza_completions
+        for hook in $precmd_functions; do $hook || exit 1; done
+        print -r -- "hooks:\${#precmd_functions}"
+      `)
+      expect(result.code).toBe(0)
+      expect(result.stdout).toBe('hooks:0')
+    })
+  })
+
   describe('__eza()', () => {
     it.each(shells)('adds "." and detaches stdin when no path is given (%s)', shell => {
       const result = runWithFakeEza(shell, `printf 'from-stdin\\n' | __eza -A`)

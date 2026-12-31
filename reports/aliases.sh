@@ -207,6 +207,42 @@ function set_aliases() {
     done
 }
 
+# complete_eza_aliases
+#
+# Gives `__eza` the zsh completions of `eza`, because zsh completes an alias
+# such as `ls` as the command it expands to. File names are completed when
+# `eza` has no completions installed. Does nothing outside zsh, without `eza`,
+# or before `compinit` has run.
+function complete_eza_aliases() {
+    # one-shot when run as a prompt hook
+    if has_function "add-zsh-hook"; then
+        add-zsh-hook -d precmd complete_eza_aliases
+    fi
+
+    if ! is_zsh || ! has_command "eza" || ! has_function "compdef"; then
+        return 0
+    fi
+
+    # shellcheck disable=SC2154
+    if [[ -n "${_comps[eza]:-}" ]]; then
+        compdef __eza=eza
+    else
+        compdef _files __eza
+    fi
+}
+
+# schedule_eza_completions
+#
+# Runs `complete_eza_aliases` once, before the first prompt. A `compinit` later
+# in the user's `.zshrc` discards earlier `compdef` calls, so it has to wait
+# until the startup files are done.
+function schedule_eza_completions() {
+    if is_zsh && has_command "eza"; then
+        autoload -Uz add-zsh-hook
+        add-zsh-hook precmd complete_eza_aliases
+    fi
+}
+
 # report_aliases
 #
 # Reports to screen the aliases which have been setup for the
