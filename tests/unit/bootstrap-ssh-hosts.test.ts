@@ -10,12 +10,9 @@ describe('bootstrap.sh', () => {
 bootstrap_pq_ssh_hosts
 show home; show legacy; show plain; show stranger; echo "=="`)
         const stderr = result.stderr
-        expect(stderr).toContain('checking which of the 7 host(s)')
-        for (const alias of ['home', 'legacy', 'plain', 'stranger']) {
-          expect(stderr).toMatch(new RegExp(`•\\S* \\S*${alias}\\S* \\S*\\(ken@`))
-        }
-        expect(stderr).toMatch(/plain\S* \S*\(ken@plain\.lan:22; only accepts your RSA 4096 key/)
-        expect(result.stdout).toContain('ASKED: Log in to these 4 host(s) and add your new keys?')
+        expect(stderr).toMatch(/4\S* need id_mldsa44_ed25519 and id_rsa/)
+        expect(stderr).toContain('home, legacy, plain, stranger')
+        expect(result.stdout).toContain('ASKED: Add your new keys to home, legacy, plain, stranger?')
 
         expect(result.stdout).toContain('== home\nssh-rsa OLD\nssh-mldsa44-ed25519 PQ\nssh-rsa NEW\n')
         // a file without a final newline still gets each key on its own line
@@ -24,19 +21,19 @@ show home; show legacy; show plain; show stranger; echo "=="`)
         expect(result.stdout).toContain('== plain\nssh-ed25519 X\nssh-rsa OLD\nssh-rsa NEW\nssh-mldsa44-ed25519 PQ\n==')
         expect(result.stdout).toContain('== stranger\nssh-ed25519 OTHER\n==')
 
-        expect(stderr).toMatch(/home\S*: post-quantum and RSA 4096 keys verified/)
-        expect(stderr).toMatch(/legacy\S*: RSA 4096 key verified/)
-        expect(stderr).toMatch(/stranger\S*: does not accept any key on this machine/)
-        expect(stderr).toMatch(/gone\S*: SSH key check failed/)
-        expect(stderr).toMatch(/modern\S*: SSH key check failed/)
-        // a git hosting service is only checked, never written to
-        expect(stderr).toMatch(/gh\S*: \S*does not accept your RSA 4096 key yet/)
+        expect(stderr).toMatch(/home\S* +\S*new keys added and verified \S*\(via id_rsa_old\)/)
+        expect(stderr).toMatch(/legacy\S* +\S*new keys added; id_rsa verified/)
+        expect(stderr).toMatch(/plain\S* +\S*new keys added and verified\S*\n/)
+        expect(stderr).toMatch(/stranger\S* +\S*accepts no key on this machine/)
+        expect(stderr).toMatch(/gone\S* unreachable \S*\(connection timed out\)/)
+        expect(stderr).toMatch(/modern\S* unreachable/)
+        // GitHub has a part of its own
+        expect(stderr).not.toMatch(/\bgh\b/)
 
-        expect(result.stdout).toContain('add ~/.ssh/id_rsa.pub to gh')
         for (const alias of ['gone', 'modern']) {
-          expect(result.stdout).toContain(`retry the SSH key check for ${alias} with adaptive_bootstrap (ssh: connect to host ${alias} port 22: Operation timed out)`)
+          expect(result.stdout).toContain(`rerun adaptive_bootstrap once ${alias} is reachable`)
         }
-        expect(result.stdout).toMatch(/by hand to stranger/)
+        expect(result.stdout).toContain('add ~/.ssh/id_rsa.pub to stranger by hand')
         expect(result.stdout).toContain('FAILED: \n')
       })
 
@@ -62,7 +59,8 @@ _pq_ssh_login() {
   return 255
 }
 bootstrap_pq_ssh_hosts`)
-        expect(result.stdout).toContain('retry the SSH key check for build-linux with adaptive_bootstrap (Connection closed by 192.168.100.143 port 22)')
+        expect(result.stderr).toMatch(/build-linux\S* the connection closed before login/)
+        expect(result.stdout).toContain('rerun adaptive_bootstrap once build-linux is reachable')
         expect(result.stdout).not.toContain('ASKED:')
       })
 
@@ -85,8 +83,7 @@ _pq_ssh_login() {
   echo adaptive-added=1
 }
 bootstrap_pq_ssh_hosts`)
-        expect(result.stderr).toContain('administrators_authorized_keys')
-        expect(result.stderr).toContain('RSA 4096 key verified')
+        expect(result.stderr).toMatch(/build-win\S* +\S*new keys added; id_rsa verified/)
         expect(result.stdout).toContain('FAILED: \n')
       })
 
@@ -100,8 +97,9 @@ _pq_ssh_login() {
   return 127
 }
 bootstrap_pq_ssh_hosts`)
+        expect(result.stderr).toMatch(/build-win\S* +\S*the command that adds keys failed \S*\(exit 127\)/)
         expect(result.stderr).toContain('sh: command not found')
-        expect(result.stdout).toContain('FAILED: build-win: remote command to add keys to ~/.ssh/authorized_keys failed (exit 127)')
+        expect(result.stdout).toContain("FAILED: couldn't add keys to build-win")
       })
 
       it.each(['alternate-private-key', 'reused-connection', 'partial-auth'])('leaves the host pending when verification sees %s', fault => {
@@ -111,9 +109,9 @@ remote home 'ssh-rsa OLD\\n'
 touch "$HOME/remote/home/${fault}"
 bootstrap_pq_ssh_hosts
 cat "$HOME/${PROMPT}"`)
-        expect(result.stdout).toContain('FAILED: home: remote update completed, but SSH could not verify login with any new key')
+        expect(result.stderr).toContain('keys added, but neither could log in')
+        expect(result.stdout).toContain("FAILED: couldn't add keys to home")
         expect(result.stdout).toMatch(/home.*ken@10\.0\.0\.2:22/)
-        expect(result.stderr).not.toContain('RSA 4096 key verified')
       })
 
       it('logs in with the archived copy of the key a host names first', () => {
@@ -126,7 +124,7 @@ show modern`)
         expect(logins(result.calls)[0]).toMatch(/-i \S+\/id_ed25519_old -- modern sh -c/)
         expect(result.calls.join('\n')).toContain('PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519 ')
         expect(result.stdout).toContain('== modern\nssh-ed25519 CURVE\nssh-mldsa44-ed25519 PQ\nssh-rsa NEW\n')
-        expect(result.stderr).toContain('post-quantum and RSA 4096 keys verified')
+        expect(result.stderr).toMatch(/new keys added and verified \S*\(via id_ed25519_old\)/)
       })
 
       it('never sends or tries an experimental post-quantum key', () => {
@@ -139,7 +137,7 @@ bootstrap_pq_ssh_hosts
 show home`)
         expect(result.calls.join('\n')).not.toContain('mldsa44')
         expect(result.stdout).toContain('== home\nssh-rsa OLD\nssh-rsa NEW\n')
-        expect(result.stderr).toContain('RSA 4096 key verified')
+        expect(result.stderr).toContain('id_rsa added and verified')
       })
 
       it('tries every earlier key before giving up on a host', () => {
@@ -151,7 +149,7 @@ remote home 'ssh-rsa WORK\\n'
 bootstrap_pq_ssh_hosts`)
         const tried = result.calls.filter(call => call.includes(' sh -c ')).map(call => call.match(/-i \S+\/(\S+) -- home/)?.[1])
         expect(tried).toEqual(['id_rsa_old', 'id_ed25519_old', 'work'])
-        expect(result.stderr).toContain('post-quantum and RSA 4096 keys verified')
+        expect(result.stderr).toMatch(/new keys added and verified \S*\(via work\)/)
       })
 
       it('adds the post-quantum key with an RSA 4096 key that was never replaced', () => {
@@ -163,27 +161,28 @@ bootstrap_pq_ssh_hosts
 show home`)
         expect(logins(result.calls)[0]).toMatch(/-i \S+\/id_rsa -- home sh -c/)
         expect(result.stdout).toContain('== home\nssh-rsa NEW\nssh-mldsa44-ed25519 PQ\n')
-        expect(result.stderr).toContain('post-quantum and RSA 4096 keys verified')
+        expect(result.stderr).toMatch(/new keys added and verified\S*\n/)
       })
 
       it('only asks a git hosting service about the RSA 4096 key, on every run', () => {
         const result = runPqStep(`${hosts}
-host gh github.com '~/.ssh/id_rsa'
-remote gh 'ssh-rsa NEW\\n'
+host gl gitlab.com '~/.ssh/id_rsa'
+remote gl 'ssh-rsa NEW\\n'
 bootstrap_pq_ssh_hosts
-show gh
+show gl
 echo "-- second run"
 bootstrap_pq_ssh_hosts`)
         expect(result.calls).toHaveLength(2)
-        expect(result.calls[0]).toMatch(/-i \S+\/id_rsa -o PubkeyAcceptedAlgorithms=rsa-sha2-512,rsa-sha2-256 -o BatchMode=yes -v -E \S+ -- gh true$/)
-        expect(result.stdout).toContain('== gh\nssh-rsa NEW\n-- second run')
-        expect(result.stdout).not.toContain('id_rsa.pub to gh')
+        expect(result.calls[0]).toMatch(/-i \S+\/id_rsa -o PubkeyAcceptedAlgorithms=rsa-sha2-512,rsa-sha2-256 -o BatchMode=yes -v -E \S+ -- gl true$/)
+        expect(result.stdout).toContain('== gl\nssh-rsa NEW\n-- second run')
+        expect(result.stderr).toMatch(/gl\S* accepts id_rsa/)
         expect(result.stdout.split('-- second run')[1]).not.toContain('ASKED')
       })
 
-      it('reports a host-specific config error before making any remote changes', () => {
+      it('skips only a host whose settings ssh cannot read', () => {
         const result = runPqStep(`${hosts}
 host home 10.0.0.2 '~/.ssh/id_rsa'
+remote home 'ssh-rsa OLD\\n'
 host broken bad.lan '~/.ssh/id_rsa'
 eval "working_$(declare -f ssh)"
 ssh() {
@@ -194,10 +193,10 @@ ssh() {
   working_ssh "$@"
 }
 bootstrap_pq_ssh_hosts`)
+        expect(result.stderr).toContain("ssh can't read its settings, so it was skipped")
         expect(result.stderr).toContain('extra.conf: line 9: Bad configuration option: bogus')
-        expect(result.stdout).toContain('FAILED: SSH client configuration for key migration')
-        expect(result.stdout).not.toContain('ASKED:')
-        expect(result.calls).toEqual([])
+        expect(result.stdout).toContain("FAILED: couldn't read the SSH settings for broken")
+        expect(result.stdout).toContain('ASKED: Add your new keys to home?')
       })
     })
   })

@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'fs
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { isShellAvailable } from '../helpers'
-import { REPO_ROOT, runBootstrap } from '../helpers/bootstrap'
+import { REPO_ROOT, runBootstrap, bootstrapSummary } from '../helpers/bootstrap'
 import { PROMPT } from '../helpers/bootstrap-hosts'
 import { isWindows } from '../helpers/platform'
 
@@ -784,6 +784,7 @@ bootstrap_step_build_tools() { :; }
 bootstrap_step_core_utils() { :; }
 bootstrap_step_uv() { :; }
 bootstrap_step_javascript() { :; }
+_bootstrap_offer_luacheck() { :; }
 bootstrap_step_neovim() { :; }
 bootstrap_step_ai_agents() { :; }
 bootstrap_step_pq_ssh() { :; }
@@ -818,7 +819,7 @@ ${runRustAndJust}`
         'ASKED: Install just (command runner)?',
       ])
       expect(result.calls).toEqual(['cargo binstall --no-confirm just'])
-      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: Rust, cargo-binstall, just')
+      expect(bootstrapSummary(result.stderr).changed).toEqual(['installed Rust', 'Rust: installed cargo-binstall', 'installed just'])
     })
 
     it.each([
@@ -838,7 +839,7 @@ ${runRustAndJust}`
 
       expect(result.code).toBe(0)
       expect(result.calls.some(call => call.includes(install))).toBe(true)
-      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: just')
+      expect(bootstrapSummary(result.stderr).changed).toEqual(['installed just'])
     })
 
     it('uses the official installer if the host package is unavailable', () => {
@@ -869,6 +870,49 @@ ${runRustAndJust}`
     })
   })
 
+  describe('luacheck', () => {
+    it.each([
+      ['apt', 'apt-get install -y lua-check'],
+      ['brew', 'brew install luacheck'],
+      ['pacman', 'pacman -S --needed --noconfirm luacheck']
+    ])('asks %s for its package first', (manager, expectedCall) => {
+      const result = runBootstrap({
+        uid: 0,
+        env: { ADAPTIVE_PKG_MANAGER: manager },
+        script: 'install_luacheck_for_host'
+      })
+
+      expect(result.calls.some(call => call.endsWith(expectedCall))).toBe(true)
+    })
+
+    it('does not install an upstream binary that cannot run on the host', () => {
+      const result = runBootstrap({
+        commands: ['curl'],
+        env: { ADAPTIVE_PKG_MANAGER: 'dnf' },
+        failingCalls: ['--version'],
+        script: `uname() { echo x86_64; }
+eval "recording_$(declare -f _bootstrap_exec)"
+_bootstrap_exec() { [ "$1" != mkdir ] || command "$@"; recording__bootstrap_exec "$@"; }
+install_luacheck_for_host`
+      })
+
+      expect(result.code).toBe(1)
+      expect(result.calls.some(call => call.endsWith('/releases/latest/download/luacheck'))).toBe(true)
+      expect(result.calls.some(call => call.startsWith('mv '))).toBe(false)
+    })
+
+    it.each([true, false])('only offers it when missing (installed: %s)', installed => {
+      const result = runBootstrap({
+        commands: installed ? ['luacheck'] : [],
+        script: 'confirm() { echo ASKED; return 1; }; _bootstrap_offer_luacheck'
+      })
+
+      expect(result.code).toBe(0)
+      expect(result.calls).toEqual([])
+      expect(result.stdout.trim()).toBe(installed ? '' : 'ASKED')
+    })
+  })
+
   describe('Nala', () => {
     const coreUtils = ['curl', 'git', 'wget', 'fzf', 'gh', 'eza', 'dust', 'jq', 'fx', 'rg']
     const runCoreStep = `
@@ -880,6 +924,7 @@ bootstrap_step_uv() { :; }
 bootstrap_step_javascript() { :; }
 bootstrap_step_rust() { :; }
 _bootstrap_offer_just() { :; }
+_bootstrap_offer_luacheck() { :; }
 bootstrap_step_neovim() { :; }
 bootstrap_step_ai_agents() { :; }
 bootstrap_step_pq_ssh() { :; }
@@ -910,7 +955,7 @@ ${runCoreStep}`
         'sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y nala',
         'sudo nala install -y fzf',
       ])
-      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: Nala, fzf (fuzzy finder)')
+      expect(bootstrapSummary(result.stderr).changed).toEqual(['Core utilities: installed Nala', 'Core utilities: installed fzf (fuzzy finder)'])
     })
 
     it.each([['debian', true], ['linuxmint', false]])('reports existing Nala only on supported distros (%s)', (distro, reported) => {
@@ -951,7 +996,7 @@ ${runCoreStep}`
       })
 
       expect(result.code).toBe(1)
-      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Failed: Nala')
+      expect(bootstrapSummary(result.stderr).failed).toEqual(["Core utilities: couldn't install Nala"])
       expect(result.calls).toEqual(['apt-get update', 'env DEBIAN_FRONTEND=noninteractive apt-get install -y nala'])
     })
   })
@@ -965,6 +1010,7 @@ bootstrap_step_core_utils() { :; }
 bootstrap_step_javascript() { :; }
 bootstrap_step_rust() { :; }
 _bootstrap_offer_just() { :; }
+_bootstrap_offer_luacheck() { :; }
 bootstrap_step_neovim() { :; }
 bootstrap_step_ai_agents() { :; }
 bootstrap_step_pq_ssh() { :; }
@@ -1026,7 +1072,7 @@ ${runUvStep}`
 
       expect(result.code).toBe(0)
       expect(result.calls.some(command => command.includes(call))).toBe(true)
-      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: uv')
+      expect(bootstrapSummary(result.stderr).changed).toEqual(['Python: installed uv'])
       if (host === 'windows') {
         expect(result.stdout).toContain('INSTALL_DIR=C:/Users/test/.local/bin\n')
       } else if (host !== 'nixos') {
@@ -1041,7 +1087,7 @@ ${runUvStep}`
       })
 
       expect(result.code).toBe(1)
-      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Failed: uv')
+      expect(bootstrapSummary(result.stderr).failed).toEqual(["Python: couldn't install uv"])
     })
   })
 
@@ -1219,7 +1265,7 @@ has_function edit_prompt
       const result = runPromptEdit()
       expect(result.status).toBe(0)
       expect(result.stdout).toContain('PROMPT: Enable Ctrl+X Ctrl+E')
-      expect(result.stderr).toContain('13. Prompt editing')
+      expect(result.stderr).toContain('14. Prompt editing')
       expect(result.stderr).toContain('for this and future interactive shells')
       expect(result.stderr).toMatch(/Cmd\+E (shell binding is ready|uses Bash's edit-and-execute binding)/)
       expect(existsSync(join(home, '.adaptive-prompt-edit'))).toBe(true)
@@ -1227,7 +1273,7 @@ has_function edit_prompt
       const next = runPromptEdit({ offer: false })
       expect(next.status).toBe(0)
       expect(next.stdout).toBe('')
-      expect(next.stderr).not.toContain('13. Prompt editing')
+      expect(next.stderr).not.toContain('14. Prompt editing')
     })
 
     it('skips the offer when zoxide is installed', () => {

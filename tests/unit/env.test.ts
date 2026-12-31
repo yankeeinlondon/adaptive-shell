@@ -54,8 +54,8 @@ rm -rf "$home"`)
     it.each(shells)('names the archived private keys and nothing else (%s)', shell => {
       const { stdout } = run(shell, ['id_rsa', 'id_rsa.pub', 'id_mldsa44_ed25519', 'id_rsa_old', 'id_rsa_old.pub',
         'id_rsa_old2', 'id_ed25519_old', 'id_ed25519_old-cert.pub'])
-      expect(stdout).toContain('~/.ssh{{RESET}}: id_rsa_old, id_rsa_old2, id_ed25519_old\n')
-      expect(stdout).toContain('adaptive_bootstrap')
+      expect(stdout).toContain('archived SSH keys in ~/.ssh: {{BOLD}}id_rsa_old, id_rsa_old2, id_ed25519_old{{RESET}}\n')
+      expect(stdout).toContain('{{BOLD}}adaptive_bootstrap{{RESET}} checks your hosts and offers to delete them')
     })
 
     it.each(shells)('says nothing without archived keys (%s)', shell => {

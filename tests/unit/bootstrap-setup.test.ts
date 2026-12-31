@@ -3,7 +3,7 @@ import { spawnSync } from 'child_process'
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { REPO_ROOT, runBootstrap } from '../helpers/bootstrap'
+import { REPO_ROOT, runBootstrap, bootstrapSummary } from '../helpers/bootstrap'
 
 describe('bootstrap.sh', () => {
   describe('JavaScript setup', () => {
@@ -15,6 +15,7 @@ bootstrap_step_core_utils() { :; }
 bootstrap_step_uv() { :; }
 bootstrap_step_rust() { :; }
 _bootstrap_offer_just() { :; }
+_bootstrap_offer_luacheck() { :; }
 bootstrap_step_neovim() { :; }
 bootstrap_step_ai_agents() { :; }
 bootstrap_step_pq_ssh() { :; }
@@ -61,7 +62,7 @@ ${runJavaScriptStep}`
       expect(result.calls).toContain('sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y unzip')
       expect(result.calls.some(call => call.endsWith('https://bun.sh/install'))).toBe(true)
       expect(result.calls.some(call => /install -y (nodejs|npm)$/.test(call))).toBe(false)
-      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: Bun')
+      expect(bootstrapSummary(result.stderr).changed).toEqual(['JavaScript: installed Bun'])
     })
 
     it('offers just npm when Node.js is already installed', () => {
@@ -78,7 +79,7 @@ ${runJavaScriptStep}`
         'sudo apt-get update',
         'sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y npm'
       ])
-      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: npm')
+      expect(bootstrapSummary(result.stderr).changed).toEqual(['JavaScript: installed npm'])
     })
 
     it('reports a partial installation when the npm package fails on Debian', () => {
@@ -95,7 +96,7 @@ ${runJavaScriptStep}`
         'sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs',
         'sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y npm'
       ])
-      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: Node.js\nFailed: npm')
+      expect(bootstrapSummary(result.stderr)).toMatchObject({ changed: ['JavaScript: installed Node.js'], failed: ["JavaScript: couldn't install npm"] })
     })
 
     describe('Node.js 24', () => {
@@ -157,7 +158,7 @@ _bootstrap_exec() {
         const result = runBootstrap({ commands: installed, script: `${oldNode}\nnode() { echo v20.0.0; }\n${runJavaScriptStep}` })
         const plain = result.stderr.replace(/\x1b\[[0-9;]*m/g, '')
         expect(result.code).toBe(1)
-        expect(plain).toContain('Failed: Node.js 24')
+        expect(bootstrapSummary(plain).failed).toEqual(["JavaScript: couldn't install Node.js 24"])
         expect(plain).toContain('bin/node is not Node.js 24')
         expect(plain).not.toContain('comes before')
       })
@@ -176,16 +177,16 @@ ${runJavaScriptStep}`
         })
         const plain = result.stderr.replace(/\x1b\[[0-9;]*m/g, '')
         expect(result.calls).toEqual(['npm install -g n', n24])
-        expect(plain).toContain('Installed: Node.js 24')
-        expect(plain).not.toContain('Failed:')
-        expect(plain).toMatch(/    TODO:\n\n    - put \S+\/bin before \S+ in PATH to use Node\.js 24\n/)
+        expect(bootstrapSummary(plain).changed).toEqual(['JavaScript: installed Node.js 24'])
+        expect(bootstrapSummary(plain).failed).toEqual([])
+        expect(bootstrapSummary(plain).next).toEqual([expect.stringMatching(/^JavaScript: put \S+\/bin before \S+ in PATH to use Node\.js 24$/)])
         expect(plain).toContain('comes before')
         expect(result.code).toBe(0)
       })
 
       it('lists each follow-up on its own line with its paths in reverse video', () => {
         const result = runBootstrap({ commands: installed, script: `${oldNode}\n${prefixNode}\n${runJavaScriptStep}` })
-        expect(result.stderr).toMatch(/\n    \S*TODO:\S*\n\S*\n    - put \x1b\[7m\/\S+\/bin\x1b\[27m \x1b\[3mbefore\x1b\[23m /)
+        expect(result.stderr).toMatch(/→\S* next\n {8}\S*•\S* JavaScript: put \x1b\[7m\/\S+\/bin\x1b\[27m \x1b\[3mbefore\x1b\[23m /)
         expect(result.stderr).toContain('to use \x1b[1mNode.js 24\x1b[0m')
 
         const paths = runBootstrap({ script: `_bootstrap_highlight_paths 'add ~/.ssh/id_rsa.pub to gh, see /etc/ssh/a*, then (/etc/ssh) or a/b.'` })
@@ -197,8 +198,11 @@ ${runJavaScriptStep}`
         const plain = result.stderr.replace(/\x1b\[[0-9;]*m/g, '')
         expect(result.calls).toEqual([])
         expect(result.stdout).toBe('')
-        expect(plain).not.toContain('Installed:')
-        expect(plain).toMatch(/    TODO:\n\n    - put \S+\/bin before \S+ in PATH to use Node\.js 24\n/)
+        expect(bootstrapSummary(plain)).toEqual({
+          changed: [],
+          failed: [],
+          next: [expect.stringMatching(/^JavaScript: put \S+\/bin before \S+ in PATH to use Node\.js 24$/)]
+        })
         expect(result.code).toBe(0)
       })
 
@@ -231,7 +235,7 @@ ${runJavaScriptStep}`
       expect(result.code).toBe(0)
       expect(result.calls[0]).toContain(nodePackage)
       expect(result.calls.some(call => call.includes(bunInstaller))).toBe(true)
-      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: Node.js, npm, Bun')
+      expect(bootstrapSummary(result.stderr).changed).toEqual(['JavaScript: installed Node.js', 'JavaScript: installed npm', 'JavaScript: installed Bun'])
     })
   })
 
@@ -245,6 +249,7 @@ bootstrap_step_uv() { :; }
 bootstrap_step_javascript() { :; }
 bootstrap_step_rust() { :; }
 _bootstrap_offer_just() { :; }
+_bootstrap_offer_luacheck() { :; }
 bootstrap_step_ai_agents() { :; }
 bootstrap_step_pq_ssh() { :; }
 bootstrap_step_suggestions() { :; }
@@ -348,7 +353,7 @@ command -v tree-sitter`
       expect(result.calls.some(call => call.includes('neovim/neovim/releases/latest/download/nvim-linux-'))).toBe(true)
       expect(result.calls.some(call => call.includes('tree-sitter/tree-sitter/releases/latest/download/tree-sitter-linux-'))).toBe(true)
       expect(result.stderr).toContain('Tree-sitter CLI 0.25.10 is older than 0.26.1')
-      expect(result.stderr.replace(/\x1b\[[0-9;]*m/g, '')).toContain('Installed: Neovim, Tree-sitter CLI')
+      expect(bootstrapSummary(result.stderr).changed).toEqual(['installed Neovim', 'Neovim: installed Tree-sitter CLI'])
       expect(result.stdout).toContain('/.local/share/adaptive/neovim/release.')
       expect(result.stdout).toContain('/.local/share/adaptive/tree-sitter/bin/tree-sitter')
     })

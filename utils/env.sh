@@ -123,8 +123,8 @@ function warn_archived_ssh_keys() {
         [ -z "${key}" ] || names="${names:+${names}, }${key##*/}"
     done <<< "$(archived_ssh_keys)"
     [ -n "${names}" ] || return 0
-    logc "- {{YELLOW}}WARN:{{RESET}} archived SSH keys are still in {{BOLD}}~/.ssh{{RESET}}: ${names}"
-    logc "  {{DIM}}run {{RESET}}{{BOLD}}adaptive_bootstrap{{RESET}}{{DIM}} to check that your hosts accept the new keys, then delete the archived ones{{RESET}}"
+    logc "{{YELLOW}}⚠{{RESET}} archived SSH keys in ~/.ssh: {{BOLD}}${names}{{RESET}}"
+    logc "    {{CYAN}}→{{RESET}} {{BOLD}}adaptive_bootstrap{{RESET}} checks your hosts and offers to delete them"
 }
 
 # exported_secret_names <file>

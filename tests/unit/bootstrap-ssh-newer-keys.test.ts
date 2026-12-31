@@ -27,7 +27,7 @@ run() { bootstrap_pq_ssh_newer_authorized_keys; echo "CODE: $?"; echo "== file";
 
 /** Lets the append to authorized_keys go through. */
 const TEE = `eval "ssh_$(declare -f _bootstrap_exec)"
-_bootstrap_exec() { if [ "$1" = tee ]; then "$@"; else ssh__bootstrap_exec "$@"; fi; }
+_bootstrap_exec() { case "$1" in tee|cp) "$@" ;; *) ssh__bootstrap_exec "$@" ;; esac; }
 `
 
 const run = (script: string, host: HostKind = 'linux') => {
@@ -46,20 +46,37 @@ describe.skipIf(isWindows)('bootstrap.sh', () => {
 
   describe('bootstrap_pq_ssh_newer_authorized_keys()', () => {
     it.each(['linux', 'mac'] as const)('adds the newer keys a listed key signed (%s)', host => {
-      const result = run(`${TEE}run; bootstrap_pq_ssh_authorized_keys; confirm() { echo "ASKED AGAIN"; }; run`, host)
-      expect(result.stdout).toContain('ASKED: Add the newer keys of these 1 machine(s)')
+      const result = run(`${TEE}confirm() { echo "ASKED: $*"; [ "$1" != "Remove those older keys from ~/.ssh/authorized_keys?" ]; }
+run; confirm() { echo "ASKED AGAIN"; }; run`, host)
+      const plain = result.stderr.replace(/\x1b\[[0-9;]*m/g, '')
+      expect(plain).toContain('• asked the 1 hosts in ~/.ssh/config for newer keys\n    ✓ 1 has them, signed by a key already listed here\n        • old name      post-quantum, RSA 4096 (now Ed25519)\n')
+      expect(result.stdout).toContain('ASKED: Add their newer keys to ~/.ssh/authorized_keys?')
+      expect(plain).toContain('✓ added 2 keys, so logins are now 1 post-quantum, 0 RSA 4096, 0 older')
       expect(result.file).toHaveLength(3)
       expect(result.file[0]).toMatch(/^ssh-ed25519 \S+ old name$/)
       expect(result.file.slice(1)).toEqual(['ssh-mldsa44-ed25519 PEERPQ old name', `ssh-rsa ${RSA_4096} old name`])
-      expect(result.stderr).not.toContain('still relies on older keys')
       expect(result.stdout).not.toContain('ASKED AGAIN')
-      expect(result.stdout).toContain('INSTALLED: newer keys in authorized_keys')
+      expect(result.stdout).toContain('INSTALLED: added 2 newer keys to ~/.ssh/authorized_keys')
+    })
+
+    it('offers to remove the older key once its machine archived it', () => {
+      const result = run(`${TEE}run`)
+      expect(result.stderr).toContain('1 of these machines archived the older key they log in with')
+      expect(result.stdout).toContain('ASKED: Remove those older keys from ~/.ssh/authorized_keys?')
+      expect(result.file).toEqual(['ssh-mldsa44-ed25519 PEERPQ old name', `ssh-rsa ${RSA_4096} old name`])
+      expect(result.stdout).toContain('removed 1 archived keys from ~/.ssh/authorized_keys')
+    })
+
+    it('keeps an older key its machine still uses', () => {
+      const result = run(`${TEE}mv "$PEER/id_ed25519_old" "$PEER/id_ed25519"; mv "$PEER/id_ed25519_old.pub" "$PEER/id_ed25519.pub"; run`)
+      expect(result.stdout).not.toContain('ASKED: Remove')
+      expect(result.file).toHaveLength(3)
     })
 
     it('keeps the restrictions of the listed key', () => {
       const result = run(`${TEE}listed 'from="10.0.0.0/8",command="echo hi there" '; run`)
-      expect(result.file[1]).toBe('from="10.0.0.0/8",command="echo hi there" ssh-mldsa44-ed25519 PEERPQ old name')
-      expect(result.file[2]).toMatch(/^from="10\.0\.0\.0\/8",command="echo hi there" ssh-rsa /)
+      expect(result.file).toContain('from="10.0.0.0/8",command="echo hi there" ssh-mldsa44-ed25519 PEERPQ old name')
+      expect(result.file.some(line => /^from="10\.0\.0\.0\/8",command="echo hi there" ssh-rsa /.test(line))).toBe(true)
     })
 
     it.each([
@@ -83,16 +100,17 @@ echo 'ssh-mldsa44-ed25519@openssh.com EXP' > "$PEER/id_mldsa44_ed25519.pub"; run
       expect(result.file).toHaveLength(1)
     })
 
-    it('leaves a follow-up when declined', () => {
+    it('says how to add them later when declined', () => {
       const result = run(`${TEE}confirm() { return 1; }; run`)
       expect(result.file).toHaveLength(1)
-      expect(result.stdout).toContain('TODO: add the newer keys of 1 machine(s)')
+      expect(result.stderr).toContain('declined: rerun adaptive_bootstrap to add them')
     })
 
     it('reports a file it could not write', () => {
       const result = run('run')
       expect(result.stdout).toContain('CODE: 1')
-      expect(result.stdout).toContain('FAILED: newer keys in authorized_keys')
+      expect(result.stderr).toContain("couldn't write ~/.ssh/authorized_keys")
+      expect(result.stdout).toContain("FAILED: couldn't add newer keys to ~/.ssh/authorized_keys")
     })
 
     it('asks no host when every login already has a post-quantum key', () => {

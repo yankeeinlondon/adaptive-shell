@@ -132,6 +132,22 @@ systemctl() { return 1; }`)
     expect(result.stderr).toContain(message)
   })
 
+  it('leaves the service to the Rex server step in a Rex session', () => {
+    const result = runRex('PACKAGE=rex TERM=xterm-rex')
+    expect(result.asked).toEqual([])
+    expect(result.calls).toEqual([])
+  })
+
+  it.each([
+    ['changed', 'Rex (moved to apt)', 'moved Rex to apt'],
+    ['changed', 'Rex service', 'set up the Rex service'],
+    ['failed', 'Rex service start', "couldn't start the Rex service"],
+    ['failed', '~/.env permissions', "couldn't set ~/.env to mode 400"]
+  ])('words the %s summary entry "%s"', (kind, entry, text) => {
+    const result = runBootstrap({ script: `_bootstrap_summary_text ${kind} '${entry}'` })
+    expect(result.stdout).toBe(`${text}\n`)
+  })
+
   describe('when Rex was installed another way', () => {
     const service = `
 old_rex 1.0.1

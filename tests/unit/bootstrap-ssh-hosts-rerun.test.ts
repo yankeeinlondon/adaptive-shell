@@ -14,12 +14,11 @@ bootstrap_pq_ssh_hosts`)
         const second = result.stdout.split('-- second run')[1]
         const report = result.stderr.split('-- second run')[1]
         // legacy cannot use the post-quantum key it was given, so only stranger is left
-        expect(second).toContain('ASKED: Log in to these 1 host(s)')
-        expect(second).toContain('by hand to stranger')
-        expect(second).toContain('add ~/.ssh/id_rsa.pub to gh')
-        expect(report).toMatch(/home\S*: accepts your post-quantum key/)
-        expect(report).toMatch(/legacy\S*: accepts your RSA 4096 key .*its OpenSSH does not accept it/)
-        expect(report).toMatch(/gone\S*: SSH key check failed/)
+        expect(second).toContain('ASKED: Add your new keys to stranger?')
+        expect(second).toContain('add ~/.ssh/id_rsa.pub to stranger by hand')
+        expect(report).toMatch(/2\S* accept id_mldsa44_ed25519\S*\n.*home, plain/)
+        expect(report).toMatch(/legacy\S* accepts id_rsa \S*\(has the post-quantum key, but its OpenSSH can't\s+use it\)/)
+        expect(report).toMatch(/gone\S* unreachable/)
       })
 
       it('notices a host that stopped accepting the keys', () => {
@@ -32,7 +31,7 @@ echo "-- second run"
 bootstrap_pq_ssh_hosts
 show home`)
         const second = result.stdout.split('-- second run')[1]
-        expect(second).toContain('ASKED: Log in to these 1 host(s)')
+        expect(second).toContain('ASKED: Add your new keys to home?')
         expect(second).toContain('== home\nssh-rsa OLD\nssh-mldsa44-ed25519 PQ\nssh-rsa NEW\n')
       })
 
@@ -44,7 +43,7 @@ touch "$HOME/remote/legacy/no-pq"
 bootstrap_pq_ssh_hosts > /dev/null 2>&1
 rm "$HOME/remote/legacy/no-pq"
 bootstrap_pq_ssh_hosts`)
-        expect(result.stderr).toMatch(/legacy\S*: accepts your post-quantum key/)
+        expect(result.stderr).toMatch(/legacy\S* accepts id_mldsa44_ed25519/)
       })
 
       it('asks nothing when every host accepts the post-quantum key, even if the login cannot finish', () => {
@@ -66,7 +65,7 @@ host home 10.0.0.2 '~/.ssh/id_rsa'
 remote home 'ssh-rsa OLD\\n'
 touch "$HOME/remote/home/other-rsa"
 bootstrap_pq_ssh_hosts`)
-        expect(result.stderr).toMatch(/home\S*: post-quantum key verified .*fallback could not be verified/)
+        expect(result.stderr).toMatch(/home\S* +\S*id_mldsa44_ed25519 added and verified \S*\(its sshd refuses RSA/)
         expect(result.stdout).toContain('FAILED: \n')
       })
 
@@ -79,7 +78,7 @@ bootstrap_pq_ssh_hosts > /dev/null 2>&1
 echo 'ssh-mldsa44-ed25519 PQ2' > "$HOME/.ssh/id_mldsa44_ed25519.pub"
 echo "-- second run"
 bootstrap_pq_ssh_hosts`)
-        expect(result.stdout.split('-- second run')[1]).toContain('ASKED: Log in to these 1 host(s)')
+        expect(result.stdout.split('-- second run')[1]).toContain('ASKED: Add your new keys to legacy?')
       })
 
       it('writes the prompt for every host when declined', () => {
@@ -93,8 +92,8 @@ cat "$HOME/${PROMPT}"`)
         }
         expect(result.stdout).not.toContain('- `gh`')
         expect(result.stdout).toContain('ssh -o ControlPath=none -o IdentitiesOnly=yes -i <earlier key> <alias>')
-        expect(result.stdout).toContain('add ~/.ssh/id_rsa.pub to gh')
-        expect(result.stdout).toMatch(/add your new SSH keys to 4 host\(s\) with the prompt in \S+update-authorized-keys\.md/)
+        expect(result.stderr).toContain('rerun adaptive_bootstrap later, or give an AI agent')
+        expect(result.stdout).toMatch(/add your new keys to home, legacy, plain, stranger: rerun adaptive_bootstrap, or give an AI agent \S+update-authorized-keys\.md/)
       })
 
       it('only adds the RSA key when this OpenSSH lacks post-quantum support', () => {
@@ -105,7 +104,7 @@ SUPPORTED=0
 bootstrap_pq_ssh_hosts
 show home`)
         expect(result.stdout).toContain('== home\nssh-rsa OLD\nssh-rsa NEW\n')
-        expect(result.stderr).toMatch(/home\S*: RSA 4096 key verified/)
+        expect(result.stderr).toMatch(/home\S* +\S*id_rsa added and verified/)
       })
 
       it('does nothing while the RSA key is still small', () => {
@@ -130,9 +129,9 @@ user_key; host_key
 _pq_ssh_sshd() { return 1; }
 confirm() { echo "ASKED: $*"; return 1; }
 bootstrap_step_pq_ssh`, { host })
-        expect(run('mac').stdout).toContain('ASKED: Log in to these 4 host(s)')
-        expect(run('linux').stdout).toContain('ASKED: Log in to these 4 host(s)')
-        expect(run('windows').stdout).toContain('ASKED: Log in to these 4 host(s)')
+        for (const host of ['mac', 'linux', 'windows'] as HostKind[]) {
+          expect(run(host).stdout).toContain('ASKED: Add your new keys to home, legacy, plain, stranger?')
+        }
       })
 
       it('reads Windows SSH config aliases with CRLF line endings', () => {
