@@ -1,0 +1,2 @@
+#compdef cargo
+_adaptive_complete_zsh cargo "$@"

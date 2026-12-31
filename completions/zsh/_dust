@@ -1,0 +1,2 @@
+#compdef dust
+_adaptive_complete_zsh dust "$@"

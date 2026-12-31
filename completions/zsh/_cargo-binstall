@@ -1,0 +1,2 @@
+#compdef cargo-binstall
+_adaptive_complete_zsh cargo-binstall "$@"

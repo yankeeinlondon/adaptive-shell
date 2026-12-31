@@ -1,0 +1,2 @@
+#compdef just
+_adaptive_complete_zsh just "$@"

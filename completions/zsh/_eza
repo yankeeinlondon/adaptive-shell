@@ -1,0 +1,2 @@
+#compdef eza
+_adaptive_complete_zsh eza "$@"

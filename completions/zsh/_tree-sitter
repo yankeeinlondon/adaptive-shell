@@ -1,0 +1,2 @@
+#compdef tree-sitter
+_adaptive_complete_zsh tree-sitter "$@"

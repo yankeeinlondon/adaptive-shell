@@ -1,0 +1,2 @@
+#compdef codex
+_adaptive_complete_zsh codex "$@"

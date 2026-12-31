@@ -264,31 +264,6 @@ function get_ssh_client() {
 }
 
 
-function add_completion() {
-    local -r name="${1:?No name was provided to add_completion}"
-    local -r completion_text="${2:?No completion text passed to add_completion}";
-    local -r shell="$(get_shell)";
-    local filename
-    filename="${HOME}/.completions/_${name}"
-
-    if file_exists "${filename}"; then
-        echo "${filename}"
-    fi
-
-    if ! dir_exists "${HOME}/.completions"; then
-        mkdir "${HOME}/.completions" &>/dev/null || ( echo "Problems creating completions directory" && exit 1 )
-        printf "%s" "# Completions\n\nA directory for shell completion scripts" > "${HOME}/.completions/README.md"
-        log "- created completions directory at ${BOLD}${BLUE}~/.completions${RESET}"
-        log "- this directory will be used for autocomplete completions"
-        log ""
-    fi
-
-    echo "${completion_text}" > "$filename"
-}
-
-
-
-
 # get_tui() → [whiptail|dialog|ERROR]
 #
 # tests whether "whiptail" or "display"

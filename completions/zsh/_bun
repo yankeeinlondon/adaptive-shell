@@ -1,0 +1,2 @@
+#compdef bun
+_adaptive_complete_zsh bun "$@"

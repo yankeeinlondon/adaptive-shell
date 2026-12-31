@@ -1,0 +1,2 @@
+#compdef claude
+_adaptive_complete_zsh claude "$@"

@@ -1,0 +1,2 @@
+#compdef rg
+_adaptive_complete_zsh rg "$@"

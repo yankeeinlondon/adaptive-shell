@@ -1,0 +1,2 @@
+#compdef jq
+_adaptive_complete_zsh jq "$@"

@@ -33,6 +33,8 @@ COMPLETIONS="${HOME}/.completions"
 
 # shellcheck source="./utils/suggestions.sh"
 source "${UTILS}/suggestions.sh"
+# shellcheck source="./utils/completions.sh"
+source "${UTILS}/completions.sh"
 
 # ensure_autoload
 #
@@ -287,37 +289,6 @@ function adaptive_setup() {
         emulate zsh -R
     fi
 
-    if has_command "rustup"; then
-        # Skip completion setup in non-interactive shells
-        if [[ "$-" == *i* ]]; then
-            RUSTUP=$(add_completion "rustup" "$(rustup completions "$(get_shell)" rustup 2>/dev/null || echo)" 2>/dev/null || true)
-            CARGO=$(add_completion "cargo" "$(rustup completions "$(get_shell)" cargo 2>/dev/null || echo)" 2>/dev/null || true)
-            if ! is_zsh; then
-                if not_empty "${RUSTUP}" && [ -f "${RUSTUP}" ]; then
-                    # shellcheck disable=SC1090
-                    source "${RUSTUP}" 2>/dev/null || true
-                fi
-                if not_empty "${CARGO}" && [ -f "${CARGO}" ]; then
-                    # shellcheck disable=SC1090
-                    source "${CARGO}" 2>/dev/null || true
-                fi
-            fi
-        fi
-    fi
-
-    if has_command "uv"; then
-        if is_fish; then
-            uv generate-shell-completion fish
-        else
-            # Skip completion setup in non-interactive shells
-            if [[ "$-" == *i* ]]; then
-                UV=$(add_completion "uv" "$(rustup completions "$(get_shell)" rustup 2>/dev/null || echo)" 2>/dev/null || true)
-                # shellcheck disable=SC1090
-                ([ -n "$UV" ] && [ -f "$UV" ] && source "$UV" 2>/dev/null) || true
-            fi
-        fi
-    fi
-
     if has_command "pyenv"; then
         add_to_rc "PYENV_ROOT=${HOME}/.pyenv"
         if dir_exists "${HOME}/.pyenv/bin"; then
@@ -326,6 +297,7 @@ function adaptive_setup() {
         if ! file_exists "${COMPLETIONS}/_pyenv"; then
             echo "- adding $(get_shell) completions for pyenv to ${BLUE}${COMPLETIONS}${RESET} directory"
             echo ""
+            mkdir -p "${COMPLETIONS}"
             pyenv init - "$(get_shell)" >>"${COMPLETIONS}/_pyenv"
         fi
         # if file_exists "${COMPLETIONS}/_pyenv.zsh"; then
@@ -374,9 +346,12 @@ function adaptive_setup() {
         unsetopt beep
 
         fpath+=("${HOME}/.completions")
+        add_tool_completions
         autoload -Uz compinit && compinit
         autoload -U add-zsh-hook
         schedule_eza_completions
+    elif is_bash; then
+        add_tool_completions
     fi
 
     if is_pve_host; then
@@ -425,30 +400,6 @@ function adaptive_setup() {
     # env capture so its language servers never start. Completions are
     # useless without a terminal, so skip the whole region.
     if [ -t 0 ] || [ -t 1 ]; then
-
-        if has_command "just"; then
-
-            if is_zsh; then
-                if file_exists "${HOME}/.zsh/completion/_just"; then
-                    logc "- {{BOLD}}just{{RESET}} completions loaded"
-                else
-                    logc "- {{ITALIC}}adding {{RESET}}{{BOLD}}just{{RESET}} completions"
-                    mkdir -p "${HOME}/.zsh/completion"
-                    just --completions zsh >"${HOME}/.zsh/completion/_just"
-                    add_to_fpath "${HOME}/.zsh/completion"
-                    ensure_autoload
-                fi
-            elif is_bash; then
-                if file_exists "${HOME}/.local/share/bash-completion/completions"; then
-                    if file_contains "${HOME}/.local/share/bash-completion/completions" "_just() {"; then
-                        logc "- {{BOLD}}just{{RESET}} completions loaded"
-                    else
-                        logc "- {{ITALIC}}adding {{RESET}}{{BOLD}}just{{RESET}} completions"
-                        just --completions bash >>"${HOME}/.local/share/bash-completion/completions"
-                    fi
-                fi
-            fi
-        fi
 
         if has_command "hug"; then
 
@@ -640,6 +591,11 @@ function adaptive_setup() {
     # programs like ssh run as a path and inherit from this shell.
     local shell_name
     shell_name="$(get_shell)"
+
+    # Before atuin, which also uses Ctrl+R
+    if [[ "$-" == *i* ]] && { [ -t 0 ] || [ -t 1 ]; }; then
+        load_fzf_keys
+    fi
 
     if has_command "atuin"; then
         eval "$(atuin init "${shell_name}" --disable-up-arrow)"

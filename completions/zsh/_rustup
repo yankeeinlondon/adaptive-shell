@@ -1,0 +1,2 @@
+#compdef rustup
+_adaptive_complete_zsh rustup "$@"

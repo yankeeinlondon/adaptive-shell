@@ -1,0 +1,2 @@
+#compdef npm
+_adaptive_complete_zsh npm "$@"

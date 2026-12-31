@@ -1,0 +1,2 @@
+#compdef starship
+_adaptive_complete_zsh starship "$@"

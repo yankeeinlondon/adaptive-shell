@@ -1,0 +1,2 @@
+#compdef fx
+_adaptive_complete_zsh fx "$@"

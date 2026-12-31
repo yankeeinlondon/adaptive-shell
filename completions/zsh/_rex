@@ -1,0 +1,2 @@
+#compdef rex
+_adaptive_complete_zsh rex "$@"

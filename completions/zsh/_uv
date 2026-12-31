@@ -1,0 +1,2 @@
+#compdef uv
+_adaptive_complete_zsh uv "$@"

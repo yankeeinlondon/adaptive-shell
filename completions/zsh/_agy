@@ -1,0 +1,2 @@
+#compdef agy
+_adaptive_complete_zsh agy "$@"

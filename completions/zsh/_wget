@@ -1,0 +1,2 @@
+#compdef wget
+_adaptive_complete_zsh wget "$@"

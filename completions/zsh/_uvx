@@ -1,0 +1,2 @@
+#compdef uvx
+_adaptive_complete_zsh uvx "$@"

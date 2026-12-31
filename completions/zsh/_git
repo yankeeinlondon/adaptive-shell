@@ -1,0 +1,2 @@
+#compdef git
+_adaptive_complete_zsh git "$@"

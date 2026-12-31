@@ -1,0 +1,2 @@
+#compdef pi
+_adaptive_complete_zsh pi "$@"

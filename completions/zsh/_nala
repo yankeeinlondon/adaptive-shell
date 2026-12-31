@@ -1,0 +1,2 @@
+#compdef nala
+_adaptive_complete_zsh nala "$@"

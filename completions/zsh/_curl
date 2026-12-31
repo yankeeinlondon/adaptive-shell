@@ -1,0 +1,2 @@
+#compdef curl
+_adaptive_complete_zsh curl "$@"
