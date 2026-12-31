@@ -165,6 +165,37 @@ function _bootstrap_privileged() {
     fi
 }
 
+# _bootstrap_state_get <key>
+#
+# Prints a value that an earlier run recorded, or fails when there is none.
+# `~/.adaptive-initialized` holds them as `key=value` lines; the file existing
+# at all is what tells adaptive.sh that the first run is over.
+function _bootstrap_state_get() {
+    local -r state="${HOME}/.adaptive-initialized"
+    [ -r "${state}" ] || return 1
+    KEY="${1}=" awk '
+        index($0, ENVIRON["KEY"]) == 1 { value = substr($0, length(ENVIRON["KEY"]) + 1); found = 1 }
+        END { if (found) print value; exit !found }
+    ' "${state}"
+}
+
+# _bootstrap_state_set <key> [value]
+#
+# Records a value for later runs, or removes the key when no value is given.
+function _bootstrap_state_set() {
+    local -r state="${HOME}/.adaptive-initialized"
+    local others=""
+    if [ -s "${state}" ]; then
+        others="$(KEY="${1}=" awk 'index($0, ENVIRON["KEY"]) != 1' "${state}")" || return 1
+    elif [ -z "${2:-}" ]; then
+        return 0
+    fi
+    {
+        [ -z "${others}" ] || printf '%s\n' "${others}"
+        [ -z "${2:-}" ] || printf '%s=%s\n' "${1}" "${2}"
+    } > "${state}"
+}
+
 # _bootstrap_refresh_path
 #
 # Prepends the directories the installers used here drop binaries into,

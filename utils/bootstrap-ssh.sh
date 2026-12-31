@@ -2148,6 +2148,21 @@ function _pq_ssh_record_host() {
     mkdir -p "${state%/*}" && printf '%s\t%s\n' "${1}" "${2}" >> "${state}"
 }
 
+# _pq_ssh_attempt_failed <alias>
+#
+# Returns true when the last attempt to add the new keys to a host failed.
+function _pq_ssh_attempt_failed() {
+    _bootstrap_state_get "ssh-failed.${1}" > /dev/null
+}
+
+# _pq_ssh_record_attempt <alias> [failed result]
+#
+# Records that adding the new keys to a host failed, with the date, or forgets
+# an earlier failure when no result is given.
+function _pq_ssh_record_attempt() {
+    _bootstrap_state_set "ssh-failed.${1}" "${2:+${2} $(date +%Y-%m-%d)}"
+}
+
 # _pq_ssh_append_command
 #
 # Prints the command run on a host to add the keys read from stdin to its
@@ -3093,6 +3108,7 @@ function bootstrap_pq_ssh_hosts() {
     while [ "${i}" -lt "${#hosts[@]}" ]; do
         alias="${hosts[${i}]}"
         status="$(cat "${checks}/${i}")"
+        [ "${status}" != pq ] || _pq_ssh_record_attempt "${alias}"
         case "${status}" in
             pq) accept_pq+=("${alias}") ;;
             error:*)
@@ -3153,38 +3169,74 @@ function bootstrap_pq_ssh_hosts() {
     [ "${pq_ok}" -eq 1 ] || keys="id_rsa"
     _pq_ssh_report_group note "needs ${keys}" "${names[@]}"
     _ssh_note "to log in, ssh may ask for an older key's passphrase"
-    if ! confirm "Add your new keys to $(_bootstrap_join "${names[@]}")?"; then
+
+    # Hosts that failed before get their own question, which defaults to No
+    local question retry
+    local -a group=() accepted=() declined=()
+    for retry in 0 1; do
+        group=()
+        names=()
         for i in "${pending[@]}"; do
+            if _pq_ssh_attempt_failed "${hosts[${i}]}"; then
+                [ "${retry}" -eq 1 ] || continue
+            else
+                [ "${retry}" -eq 0 ] || continue
+            fi
+            group+=("${i}")
+            names+=("${hosts[${i}]}")
+        done
+        [ "${#group[@]}" -gt 0 ] || continue
+        question="Add your new keys to $(_bootstrap_join "${names[@]}")?"
+        if [ "${retry}" -eq 0 ]; then
+            confirm "${question}" && accepted+=("${group[@]}") && continue
+        elif [ "${#group[@]}" -eq 1 ]; then
+            confirm "${question} "$'(\033[3mprior attempt was unsuccessful\033[23m)' n && accepted+=("${group[@]}") && continue
+        else
+            confirm "${question} "$'(\033[3mprior attempts were unsuccessful\033[23m)' n && accepted+=("${group[@]}") && continue
+        fi
+        declined+=("${names[@]}")
+        for i in "${group[@]}"; do
             manual+=("${hosts[${i}]}"$'\t'"${targets[${i}]}")
         done
-        _pq_ssh_write_prompt "${rsa}" "${manual[@]}" || return 0
-        _ssh_hint "rerun adaptive_bootstrap later, or give an AI agent"
-        _ssh_item "$(_ssh_tilde "$(_pq_ssh_prompt_file)")" 2
-        BOOTSTRAP_TODO+=("add your new keys to $(_bootstrap_join "${names[@]}"): rerun adaptive_bootstrap, or give an AI agent $(_ssh_tilde "$(_pq_ssh_prompt_file)")")
-        PQ_SSH_HOSTS_PENDING=$((PQ_SSH_HOSTS_PENDING + ${#pending[@]}))
-        return 0
-    fi
+    done
+    PQ_SSH_HOSTS_PENDING=$((PQ_SSH_HOSTS_PENDING + ${#declined[@]}))
 
     local result key
-    local -a login_keys=()
-    for i in "${pending[@]}"; do
+    local -a login_keys=() failed=()
+    for i in ${accepted[@]+"${accepted[@]}"}; do
         alias="${hosts[${i}]}"
         login_keys=()
         while IFS= read -r key; do
             [ -z "${key}" ] || login_keys+=("${key}")
         done <<< "${logins[${i}]}"
         result="$(_pq_ssh_update_host "${alias}" "${rsa}" "${probes[i]}" ${login_keys[@]+"${login_keys[@]}"})"
-        if ! _pq_ssh_report_update "${alias}" "${result}" "${keys_id}"; then
-            PQ_SSH_HOSTS_PENDING=$((PQ_SSH_HOSTS_PENDING + 1))
-            case "${result}" in refused*) ;; *) manual+=("${alias}"$'\t'"${targets[${i}]}") ;; esac
+        if _pq_ssh_report_update "${alias}" "${result}" "${keys_id}"; then
+            _pq_ssh_record_attempt "${alias}"
+            continue
         fi
+        _pq_ssh_record_attempt "${alias}" "${result%%$'\t'*}"
+        PQ_SSH_HOSTS_PENDING=$((PQ_SSH_HOSTS_PENDING + 1))
+        case "${result}" in
+            refused*) ;;
+            *)
+                failed+=("${alias}")
+                manual+=("${alias}"$'\t'"${targets[${i}]}")
+                ;;
+        esac
     done
 
-    if [ "${#manual[@]}" -gt 0 ]; then
-        _pq_ssh_write_prompt "${rsa}" "${manual[@]}" || true
+    [ "${#manual[@]}" -gt 0 ] || return 0
+    _pq_ssh_write_prompt "${rsa}" "${manual[@]}" || return 0
+    local -r prompt_file="$(_ssh_tilde "$(_pq_ssh_prompt_file)")"
+    if [ "${#declined[@]}" -gt 0 ]; then
+        _ssh_hint "rerun adaptive_bootstrap later, or give an AI agent"
+        _ssh_item "${prompt_file}" 2
+        BOOTSTRAP_TODO+=("add your new keys to $(_bootstrap_join "${declined[@]}"): rerun adaptive_bootstrap, or give an AI agent ${prompt_file}")
+    fi
+    if [ "${#failed[@]}" -gt 0 ]; then
         _ssh_next "an AI agent can finish it with" \
-            "finish $(_bootstrap_join $(cut -f1 <<< "$(printf '%s\n' "${manual[@]}")")) with an AI agent and $(_ssh_tilde "$(_pq_ssh_prompt_file)")"
-        _ssh_item "$(_ssh_tilde "$(_pq_ssh_prompt_file)")" 2
+            "finish $(_bootstrap_join "${failed[@]}") with an AI agent and ${prompt_file}"
+        _ssh_item "${prompt_file}" 2
     fi
 }
 

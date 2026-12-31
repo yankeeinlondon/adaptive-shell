@@ -218,8 +218,9 @@ function adaptive_bootstrap() {
     fi
 
     # Written before running so an interrupted run never re-prompts on
-    # every new shell; `adaptive_bootstrap` re-runs it on demand.
-    : > "${marker}"
+    # every new shell; `adaptive_bootstrap` re-runs it on demand. Appending
+    # keeps the values that earlier runs recorded.
+    : >> "${marker}"
 
     local rc=0
     if declare -f repair_shell_var > /dev/null 2>&1; then

@@ -21,6 +21,58 @@ bootstrap_pq_ssh_hosts`)
         expect(report).toMatch(/gone\S* unreachable/)
       })
 
+      describe('after a failed attempt', () => {
+        const rerun = (between: string, setup = '') => {
+          const result = runPqStep(`${hosts}
+host home 10.0.0.2 '~/.ssh/id_rsa'
+host stranger stranger.lan '~/.ssh/id_rsa'
+remote stranger 'ssh-ed25519 OTHER\\n'
+${setup}
+bootstrap_pq_ssh_hosts > /dev/null 2>&1
+${between}
+echo "-- second run"
+bootstrap_pq_ssh_hosts
+echo "RECORD: $(cut -d' ' -f1 "$HOME/.adaptive-initialized" 2> /dev/null)"`)
+          expect(result.stdout).not.toContain('\\033')
+          return result.stdout.split('-- second run')[1].replace(/\x1b\[[0-9;]*m/g, '')
+        }
+
+        it('says so, defaults to No and asks about new hosts separately', () => {
+          const second = rerun(`remote home 'ssh-rsa OLD\\n'`)
+          expect(second.match(/ASKED: .*/g)).toEqual([
+            'ASKED: Add your new keys to home?',
+            'ASKED: Add your new keys to stranger? (prior attempt was unsuccessful) n'
+          ])
+          expect(second).toContain('RECORD: ssh-failed.stranger=refused')
+        })
+
+        it('forgets the failure once the keys are added', () => {
+          const second = rerun(`remote stranger 'ssh-rsa OLD\\n'`)
+          expect(second).toContain('(prior attempt was unsuccessful) n')
+          expect(second).toMatch(/RECORD: *\n/)
+        })
+
+        it('forgets the failure when the host accepts the key by other means', () => {
+          const second = rerun(`remote stranger 'ssh-mldsa44-ed25519 PQ\\n'`)
+          expect(second).not.toContain('ASKED')
+          expect(second).toMatch(/RECORD: *\n/)
+        })
+
+        it('does not count a declined offer', () => {
+          const second = rerun('confirm() { echo "ASKED: $*"; }', 'confirm() { return 1; }')
+          expect(second).toContain('ASKED: Add your new keys to stranger?\n')
+        })
+
+        it('still adds keys to new hosts when the retry is declined', () => {
+          const second = rerun(`remote home 'ssh-rsa OLD\\n'
+confirm() { [ "\${2:-y}" = y ]; }
+show() { :; }`)
+          expect(second).toContain('add your new keys to stranger: rerun adaptive_bootstrap')
+          expect(second).toContain('RECORD: ssh-failed.stranger=refused')
+          expect(second).toContain('added the new keys to home')
+        })
+      })
+
       it('notices a host that stopped accepting the keys', () => {
         const result = runPqStep(`${hosts}
 host home 10.0.0.2 '~/.ssh/id_rsa'

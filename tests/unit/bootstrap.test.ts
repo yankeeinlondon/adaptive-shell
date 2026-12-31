@@ -913,6 +913,17 @@ install_luacheck_for_host`
     })
   })
 
+  it('keeps key=value state for later runs', () => {
+    const result = runBootstrap({
+      script: `
+_bootstrap_state_get a || echo none
+_bootstrap_state_set a.b 'x=1 2'; _bootstrap_state_set a one; _bootstrap_state_set a two
+_bootstrap_state_get a; _bootstrap_state_get a.b; _bootstrap_state_get b || echo none
+_bootstrap_state_set a; cat "$HOME/.adaptive-initialized"`
+    })
+    expect(result.stdout).toBe('none\ntwo\nx=1 2\nnone\na.b=x=1 2\n')
+  })
+
   describe('Nala', () => {
     const coreUtils = ['curl', 'git', 'wget', 'fzf', 'gh', 'eza', 'dust', 'jq', 'fx', 'rg']
     const runCoreStep = `
