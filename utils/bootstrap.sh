@@ -2503,7 +2503,8 @@ function _rex_move_to_apt() {
 
 # _bootstrap_offer_rex
 #
-# On Debian and Ubuntu, offers Rex as an APT package so that `apt upgrade`
+# On Debian and Ubuntu, offers to remove the unrelated Perl package named rex,
+# then offers Rex as an APT package so that `apt upgrade`
 # updates it, moves a copy installed another way, and offers to start it with
 # the host.
 function _bootstrap_offer_rex() {
@@ -2522,9 +2523,17 @@ function _bootstrap_offer_rex() {
     local package file
     package="$(_rex_package)" || package=""
     if [ "${package}" = "other" ]; then
-        # Both packages are named rex, so installing one removes the other
-        logc "    - {{DIM}}skipped Rex: the unrelated {{BOLD}}rex{{RESET}}{{DIM}} package, a Perl automation tool, is installed{{RESET}}"
-        return 0
+        # Both packages are named rex, so only one can be installed
+        logc "    - {{YELLOW}}WARN:{{RESET}} the installed {{BOLD}}rex{{RESET}} package is an unrelated Perl automation tool, not the Rex terminal multiplexer"
+        confirm "Remove the Perl rex package?" || return 0
+        if ! _bootstrap_privileged env DEBIAN_FRONTEND=noninteractive apt-get remove -y rex < /dev/null; then
+            logc "    - {{YELLOW}}WARN:{{RESET}} could not remove the Perl {{BOLD}}rex{{RESET}} package"
+            BOOTSTRAP_FAILED+=("couldn't remove the Perl rex package")
+            return 0
+        fi
+        hash -r
+        BOOTSTRAP_INSTALLED+=("removed the Perl rex package")
+        package=""
     fi
 
     local -a copies=()

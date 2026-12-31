@@ -115,11 +115,30 @@ systemctl() { return 1; }`)
     })
   })
 
-  it('skips the unrelated Perl package named rex', () => {
-    const result = runRex('PACKAGE=other')
-    expect(result.asked).toEqual([])
-    expect(result.calls).toEqual([])
-    expect(result.stderr).toContain('Perl automation tool')
+  describe('when the unrelated Perl package named rex is installed', () => {
+    const REMOVE = 'Remove the Perl rex package?'
+    const removal = 'sudo env DEBIAN_FRONTEND=noninteractive apt-get remove -y rex'
+
+    it('warns, removes it, then offers Rex', () => {
+      const result = runRex('PACKAGE=other')
+      expect(result.stderr).toContain('WARN: the installed rex package is an unrelated Perl automation tool')
+      expect(result.asked).toEqual([REMOVE, INSTALL, SERVICE])
+      expect(result.calls[0]).toBe(removal)
+      expect(result.stdout).toContain('INSTALLED: removed the Perl rex package Rex (apt) Rex service\nFAILED: \n')
+    })
+
+    it('changes nothing when declined', () => {
+      const result = runRex('PACKAGE=other DECLINE=Remove')
+      expect(result.asked).toEqual([REMOVE])
+      expect(result.calls).toEqual([])
+    })
+
+    it('does not offer Rex when the removal fails', () => {
+      const result = runRex('PACKAGE=other', { failingCalls: ['apt-get remove'] })
+      expect(result.asked).toEqual([REMOVE])
+      expect(result.calls).toEqual([removal])
+      expect(result.stdout).toContain("FAILED: couldn't remove the Perl rex package\n")
+    })
   })
 
   it.each([
