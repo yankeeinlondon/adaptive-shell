@@ -18,6 +18,7 @@ _bootstrap_offer_just() { :; }
 bootstrap_step_neovim() { :; }
 bootstrap_step_ai_agents() { :; }
 bootstrap_step_pq_ssh() { :; }
+bootstrap_step_suggestions() { :; }
 adaptive_bootstrap_run`
 
     const recordInstalls = `
@@ -246,6 +247,7 @@ bootstrap_step_rust() { :; }
 _bootstrap_offer_just() { :; }
 bootstrap_step_ai_agents() { :; }
 bootstrap_step_pq_ssh() { :; }
+bootstrap_step_suggestions() { :; }
 adaptive_bootstrap_run`
 
     it.each([

@@ -31,6 +31,9 @@ UTILS="${ROOT}/utils"
 REPORTS="${ROOT}/reports"
 COMPLETIONS="${HOME}/.completions"
 
+# shellcheck source="./utils/suggestions.sh"
+source "${UTILS}/suggestions.sh"
+
 # ensure_autoload
 #
 # Ensures that autoload -Uz compinit && compinit is properly configured
@@ -104,7 +107,7 @@ function _adaptive_prompt_edit() {
         return
     fi
 
-    logc "\n{{BOLD}}11. Prompt editing{{RESET}}"
+    logc "\n{{BOLD}}13. Prompt editing{{RESET}}"
     if [[ "$-" != *i* ]]; then
         logc "    - skipped because prompt editing requires an interactive shell"
         return 0
@@ -178,8 +181,8 @@ function _adaptive_report_cmd_e() {
 # Runs the host setup from utils/bootstrap.sh: asks, in turn, whether to
 # install Starship, switch a bash login shell to zsh or upgrade Bash 3, the
 # build tools, core utilities, uv, Node.js and npm, Bun, Rust, just, Neovim and
-# Tree-sitter CLI, the AI agent CLIs, and post-quantum SSH keys, and enable
-# prompt editing.
+# Tree-sitter CLI, the AI agent CLIs, post-quantum SSH keys, the mode of
+# ~/.env and history suggestions, and enable prompt editing.
 #
 # With `--first-run` (how adaptive_setup calls it) it runs at most once
 # per host -- `~/.adaptive-initialized` records that it has run. Called
@@ -219,7 +222,14 @@ function adaptive_bootstrap() {
     if declare -f repair_shell_var > /dev/null 2>&1; then
         repair_shell_var
     fi
-    bash "${ADAPTIVE_SHELL}/utils/bootstrap.sh" adaptive_bootstrap_run "${BASH_VERSION:-}" || rc=$?
+    # Include this session when the bootstrap copies Bash history to zsh
+    if [[ -n "${BASH_VERSION:-}" && "$-" == *i* ]]; then
+        history -a 2> /dev/null || true
+    fi
+    # The child cannot see these unexported history settings
+    ADAPTIVE_ZSH_SAVEHIST="${ZSH_VERSION:+${SAVEHIST:-0}}" \
+        ADAPTIVE_BASH_HISTFILE="${BASH_VERSION:+${HISTFILE:-}}" \
+        bash "${ADAPTIVE_SHELL}/utils/bootstrap.sh" adaptive_bootstrap_run "${BASH_VERSION:-}" || rc=$?
 
     # Pick up whatever was just installed in *this* shell: new PATH
     # entries, and drop the "install me?" wrapper functions that
@@ -238,6 +248,9 @@ function adaptive_bootstrap() {
         fi
     done
     hash -r 2> /dev/null || true
+    if declare -f load_zsh_suggestions > /dev/null 2>&1; then
+        load_zsh_suggestions
+    fi
     _adaptive_prompt_edit --offer || rc=1
     _adaptive_report_cmd_e
     logc "\n{{DIM}}- run {{BOLD}}{{BLUE}}adaptive_bootstrap{{RESET}}{{DIM}} at any time to go through these questions again{{RESET}}"
@@ -356,27 +369,13 @@ function adaptive_setup() {
     fi
 
     if is_zsh; then
-        if file_exists "/opt/homebrew/share/zsh-autosuggestions/zsh-autosuggestions.zsh"; then
-            # shellcheck disable=SC1091
-            source "/opt/homebrew/share/zsh-autosuggestions/zsh-autosuggestions.zsh"
-        fi
-        if file_exists "${HOME}/zsh-autosuggestions/zsh-autosuggestions.zsh"; then
-            # shellcheck disable=SC1091
-            source "${HOME}/zsh-autosuggestions/zsh-autosuggestions.zsh"
-        fi
-        if file_exists "/usr/local/share/zsh-autosuggestions/zsh-autosuggestions.zsh"; then
-            # shellcheck disable=SC1091
-            source "/usr/local/share/zsh-autosuggestions/zsh-autosuggestions.zsh"
-        fi
-        if file_exists "${HOME}/.zsh/zsh-autosuggestions/zsh-autosuggestions.zsh"; then
-            # shellcheck disable=SC1091
-            source "${HOME}/.zsh/zsh-autosuggestions/zsh-autosuggestions.zsh"
-        fi
+        load_zsh_suggestions
         unsetopt beep
 
         fpath+=("${HOME}/.completions")
         autoload -Uz compinit && compinit
         autoload -U add-zsh-hook
+        schedule_eza_completions
     fi
 
     if is_pve_host; then
@@ -656,10 +655,19 @@ function adaptive_setup() {
     fi
 
     warn_archived_ssh_keys
+    warn_exported_secrets
 
     log ""
     logc "{{DIM}}* use the {{BOLD}}{{GREEN}}about{{RESET}} {{ITALIC}}function{{RESET}} to get details on this machine"
 
 }
+
+# ble.sh cannot be sourced in a function. It loads before the tools that hook the
+# prompt and takes over the command line at the first prompt.
+if [[ "$-" == *i* && -t 0 && -t 1 && -t 2 ]] && __adaptive_blesh="$(bash_suggestions_to_load)"; then
+    # shellcheck disable=SC1090
+    source -- "${__adaptive_blesh}"
+fi
+unset __adaptive_blesh
 
 adaptive_setup

@@ -22,6 +22,14 @@ through the host's package manager, or reuse a copy you already have. If Bash 3
 is your login shell and you choose to keep using Bash, the offer can also make
 the newer Bash your login shell. Start a new shell to use the installed version.
 
+### Suggestions from your history
+
+`adaptive_bootstrap` offers a tool that shows the rest of a command from your
+history in grey while you type. Press **Right arrow** to accept it. In zsh this is
+[zsh-autosuggestions](https://github.com/zsh-users/zsh-autosuggestions), and in Bash
+4+ it is [ble.sh](https://github.com/akinomyoga/ble.sh), which replaces Bash's line
+editor. To stop Adaptive from loading ble.sh, delete `~/.adaptive-suggestions`.
+
 ### Edit the current command
 
 Adaptive offers prompt editing on first run and when you run `adaptive_bootstrap`,

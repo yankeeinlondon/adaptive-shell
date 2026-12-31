@@ -29,6 +29,9 @@ for util in sh bash grep cat mkdir rm ln chmod head find mv tee env git readlink
   printf '#!/bin/sh\\nexec "%s" "$@"\\n' "$(type -P "$util")" > "$HOME/sys/$util"
   chmod +x "$HOME/sys/$util"
 done
+# The first rm can itself be a wrapper that looks for the next one on PATH, as
+# in Claude Code sessions, and would find this one again
+printf '#!/bin/sh\\nPATH="%s" exec "%s" "$@"\\n' "$PATH" "$(type -P rm)" > "$HOME/sys/rm"
 BASE_PATH="$HOME/sys"
 OLD=(ssh ssh-keygen ssh-add ssh-agent scp sftp ssh-keyscan)
 SHIM="$HOME/.local/share/adaptive/ssh/bin"`

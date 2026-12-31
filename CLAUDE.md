@@ -28,8 +28,12 @@ Adaptive Shell provides system configuration, environment setup, and shell utili
 
 1. **Starship prompt.** Offer installation before checking the prompt format. The optional `username@hostname` format uses a bold username and dim `@hostname` in distinct colors. An existing two-color prompt keeps its colors when restyled. Fresh configs use [resources/starship.toml](resources/starship.toml).
 2. **Shell.** Offer to switch a Bash login shell to zsh or upgrade Bash 3.
+    - The switch copies the Bash history into zsh's, without asking, through `copy_bash_history_to_zsh`. It converts the format, skips commands zsh already has, leaves the Bash history as it is, and adds history settings to `.zshrc` when zsh does not save its history.
 3. **Build tools.** Offer the host compiler and linker as a separate choice. On macOS, opening the Xcode Command Line Tools dialog leaves a follow-up to finish the installation.
 4. **Core utilities.** On Debian and Ubuntu, report whether Nala is installed and offer it from the configured APT sources. Offer missing `curl`, `git`, `wget`, `fzf`, `gh`, `eza`, `dust`, `jq`, `fx`, and ripgrep (`rg`). An existing `exa` satisfies the `eza` check. `fx` can fall back to an upstream release binary.
+    - Then, on Debian and Ubuntu, check for the Rex terminal multiplexer. Offer to install it with Rex's own script, which adds its APT repository and pins it above the unrelated Perl package that is also named `rex`. Never use a plain `apt install rex`, and skip the offer when the Perl package is installed.
+    - Report a Rex that APT does not manage and offer to move it to the package on the same release channel. Point the systemd units and drop-ins that name the old binary at `/usr/bin/rex` before removing it. Only binaries where Rex's script puts them (`~/.local/bin`, `/usr/local/bin`) are removed; others get a follow-up. Restart the user's service only when it is idle, because a restart ends the programs in its sessions, and leave a follow-up otherwise.
+    - Offer to start Rex with the host through `rex server install` when no Rex service is enabled and systemd is running.
 5. **Python.** Check and offer `uv`.
 6. **JavaScript.** Check Node.js and npm individually and offer the missing tools together. Use `n` to move a Node.js older than 24 to version 24, asking first when Node.js was already installed. Windows, NixOS, and Alpine keep their packaged version. Bun has its own offer.
 7. **Rust and just.** Offer Rust or the missing `cargo-binstall`. An accepted `cargo-binstall` install updates stable Rust and Cargo, then builds with `rustup run stable cargo`. This step relies on the previously offered build tools. After the Rust offer, ask whether to install `just` if it is missing. Prefer `cargo binstall just`, then the host package manager or the official installer.
@@ -45,7 +49,12 @@ Adaptive Shell provides system configuration, environment setup, and shell utili
     - On a Proxmox node, where `~/.ssh/authorized_keys` is the cluster's shared `/etc/pve/priv/authorized_keys`, offer to append this node's post-quantum and RSA 4096 public keys to it. Only append: Proxmox registers each node's `id_rsa` there itself and uses it between nodes.
     - On macOS and Linux, when `~/.ssh/authorized_keys` has logins without a post-quantum key, ask the hosts in `~/.ssh/config`, without prompting, for their own post-quantum and RSA 4096 public keys and offer to add them. A host must sign them with an older key that is already listed, since a public key alone proves nothing. The new lines keep that key's options and comment, and older keys are never removed. Windows hosts are not asked.
     - Report the logins in `~/.ssh/authorized_keys` that have no post-quantum key, grouped by key comment. Logins with only RSA keys of 4096 bits or more use the accepted fallback and are listed on their own. Anything weaker gets a warning and a follow-up.
-11. **Prompt editing.** Offer Ctrl+X Ctrl+E in the interactive caller shell and store acceptance in `~/.adaptive-prompt-edit`. The offer is skipped when `edit_prompt` is already available or `zoxide` is installed.
+11. **Environment file.** When `~/.env` exists and is not mode 400, offer to set it. Skip Windows and filesystems that do not store POSIX modes, which `_stores_file_modes` tests with a temporary file. A file owned by another user gets a follow-up.
+    - `warn_exported_secrets` warns each time `adaptive.sh` is sourced in an interactive shell while `~/.zshrc` or `~/.bashrc` exports a variable with `TOKEN` or `API_KEY` in its name. It prints names, never values, and suggests `~/.env`, which `adaptive.sh` loads and exports.
+12. **History suggestions.** Offer the tool that completes the current command from history in grey: zsh-autosuggestions when zsh is the caller or login shell, otherwise ble.sh, which needs Bash 4. A tool already named in the startup files counts as installed. [utils/suggestions.sh](utils/suggestions.sh) finds and loads both.
+    - Install zsh-autosuggestions from the host's packages, or clone it into `~/.zsh`. `adaptive.sh` loads any installed copy. When the calling zsh has no `SAVEHIST`, offer to add history settings to `.zshrc`, since suggestions would otherwise only cover the current session.
+    - Install ble.sh from its nightly build into `~/.local/share/blesh`. It replaces Bash's line editor, so `adaptive.sh` loads it only when `~/.adaptive-suggestions` records that the user accepted. Source it outside any function, as ble.sh requires.
+13. **Prompt editing.** Offer Ctrl+X Ctrl+E in the interactive caller shell and store acceptance in `~/.adaptive-prompt-edit`. The offer is skipped when `edit_prompt` is already available or `zoxide` is installed.
 
 Managed Neovim and Tree-sitter releases live under `~/.local/share/adaptive/`. `use_adaptive_editor_paths` activates them during startup and refreshes PATH in the caller after a manual bootstrap. It also recognizes tree-hugger installed separately with `install_tree_hugger`.
 
@@ -237,6 +246,13 @@ expect(failApi).toFail(1)          // Specific exit code
 expect(api.result.stdout).toBe('hello')
 expect(api.result.code).toBe(0)
 ```
+
+#### Host independence
+
+Tests must pass on any host, including inside a Proxmox guest, and leave it unchanged. [tests/setup.ts](tests/setup.ts) gives each test file an empty `HOME`, removes host settings such as `PVE_*`, `ADAPTIVE_*` and `GIT_*`, and restores the environment afterwards.
+
+- Create fixtures with `makeTestDir(name)` from [tests/helpers/sandbox.ts](tests/helpers/sandbox.ts) and remove them when done. Never write inside the checkout or at a fixed path: a stray `git` command in a fixture there can change this repository.
+- Set up what a test relies on, such as a file in `HOME` or a stubbed `is_lxc`, instead of skipping the test when the host lacks it.
 
 #### Custom matchers
 

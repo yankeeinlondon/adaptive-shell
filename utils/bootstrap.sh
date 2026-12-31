@@ -8,7 +8,8 @@
 #   1. the Starship prompt (and a config showing `user@host`)
 #   2. switching a Bash login shell to zsh or upgrading Bash 3
 #   3. the platform's build tools
-#   4. Nala on Debian and Ubuntu, plus a set of core CLI utilities
+#   4. Nala on Debian and Ubuntu, a set of core CLI utilities, then Rex on
+#      Debian and Ubuntu
 #   5. uv (Python package and project manager)
 #   6. Node.js and npm, plus a separate offer for Bun
 #   7. Rust (via rustup), `cargo-binstall`, then `just`
@@ -49,6 +50,8 @@ source "${UTILS}/os.sh"
 source "${UTILS}/detection.sh"
 # shellcheck source="./env.sh"
 source "${UTILS}/env.sh"
+# shellcheck source="./suggestions.sh"
+source "${UTILS}/suggestions.sh"
 
 # The core utilities offered by the bootstrap, in install order.
 BOOTSTRAP_CORE_UTILS=(curl git wget fzf gh eza dust jq fx rg)
@@ -1925,6 +1928,17 @@ function set_login_shell() {
     fi
 }
 
+# _zsh_history_settings
+#
+# Prints the .zshrc lines that keep a shared, de-duplicated history.
+function _zsh_history_settings() {
+    printf '%s\n' '# History: large, shared between sessions, without duplicates.'
+    printf '%s\n' 'HISTFILE="${HISTFILE:-${HOME}/.zsh_history}"'
+    printf '%s\n' 'HISTSIZE=50000'
+    printf '%s\n' 'SAVEHIST=50000'
+    printf '%s\n' 'setopt APPEND_HISTORY SHARE_HISTORY HIST_IGNORE_DUPS HIST_IGNORE_SPACE'
+}
+
 # configure_zsh_for_user
 #
 # Gives the user a ~/.zshrc (honoring ZDOTDIR) that keeps a shared,
@@ -1952,11 +1966,7 @@ function configure_zsh_for_user() {
     {
         [ -s "${zshrc}" ] && printf '\n'
         printf '%s\n' "${begin}"
-        printf '%s\n' '# History: large, shared between sessions, without duplicates.'
-        printf '%s\n' 'HISTFILE="${HISTFILE:-${HOME}/.zsh_history}"'
-        printf '%s\n' 'HISTSIZE=50000'
-        printf '%s\n' 'SAVEHIST=50000'
-        printf '%s\n' 'setopt APPEND_HISTORY SHARE_HISTORY HIST_IGNORE_DUPS HIST_IGNORE_SPACE'
+        _zsh_history_settings
         printf '\n'
         printf 'source "%s"\n' "${adaptive}"
         printf '%s\n' "# <<< adaptive-shell <<<"
@@ -1965,10 +1975,112 @@ function configure_zsh_for_user() {
     logc "    - configured {{BLUE}}${zshrc}{{RESET}} to load adaptive-shell"
 }
 
+# _zsh_add_history_settings
+#
+# Appends the history settings to the user's .zshrc in a marked block.
+function _zsh_add_history_settings() {
+    local -r zshrc="${ZDOTDIR:-${HOME}}/.zshrc"
+    {
+        printf '\n%s\n' "# >>> adaptive-shell history >>>"
+        _zsh_history_settings
+        printf '%s\n' "# <<< adaptive-shell history <<<"
+    } >> "${zshrc}" || return 1
+    logc "    - added history settings to {{BLUE}}${zshrc}{{RESET}} for new shells"
+}
+
+# _zsh_history_config
+#
+# Prints SAVEHIST and HISTFILE, one per line, as the user's own startup files
+# leave them in an interactive zsh.
+function _zsh_history_config() {
+    env -u HISTFILE -u SAVEHIST zsh -ic 'print -r -- "adaptive-savehist=${SAVEHIST:-0}"
+print -r -- "adaptive-histfile=${HISTFILE:-}"' < /dev/null 2> /dev/null |
+        sed -n -e 's/^adaptive-savehist=//p' -e 's/^adaptive-histfile=//p'
+}
+
+# _bash_history_as_zsh <bash_history> <zsh_history>
+#
+# Prints the commands of the Bash history that the zsh history lacks, in the
+# format of a zsh history file: timestamps become `: <time>:0;`, newlines in a
+# command are escaped, and zsh's special bytes, which occur in UTF-8, are
+# encoded.
+function _bash_history_as_zsh() {
+    # shellcheck disable=SC2016
+    LC_ALL=C zsh -fc '
+        setopt extendedglob no_multibyte
+        meta=$'\''\x83'\'' last=$'\''\xa2'\''
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            print -r -- "${line//(#m)[$meta-$last]/$meta${(#)$((#MATCH ^ 32))}}"
+        done < "$1"
+    ' _ "${1}" | LC_ALL=C awk -v existing="${2}" '
+        function flush() {
+            if (command != "" && !(command in known) && command != previous) {
+                # a final backslash would join the next entry
+                print (time == "" ? "" : ": " time ":0;") command (command ~ /\\$/ ? " " : "")
+                previous = command
+            }
+            command = ""
+        }
+        BEGIN {
+            while ((getline line < existing) > 0) {
+                entry = entry line
+                if (line ~ /\\$/) { entry = entry "\n"; continue }
+                sub(/^: [0-9]+:[0-9]+;/, "", entry)
+                sub(/\\ $/, "\\", entry)
+                known[entry] = 1
+                entry = ""
+            }
+        }
+        # Bash only keeps multi-line commands whole in a file with timestamps
+        NR == 1 { timed = /^#[0-9]+$/ }
+        timed && /^#[0-9]+$/ { flush(); time = substr($0, 2); next }
+        !timed { flush() }
+        { command = (command == "" ? "" : command "\\\n") $0 }
+        END { flush() }
+    '
+}
+
+# copy_bash_history_to_zsh
+#
+# Copies the user's Bash history in front of their zsh history, and has zsh save
+# its history when it does not yet. The Bash history is left as it is, and
+# commands zsh already has are skipped, so running it again adds nothing twice.
+function copy_bash_history_to_zsh() (
+    source_file="${ADAPTIVE_BASH_HISTFILE:-${HOME}/.bash_history}"
+    [ -s "${source_file}" ] || return 0
+
+    { IFS= read -r save; IFS= read -r target; } <<< "$(_zsh_history_config)"
+    if [ "${save:-0}" = 0 ]; then
+        _zsh_add_history_settings || return 1
+    fi
+    target="${target:-${HOME}/.zsh_history}"
+
+    umask 077
+    mkdir -p "$(dirname "${target}")" || return 1
+    tmp="$(mktemp "${target}.XXXXXX")" || return 1
+    trap 'rm -f "${tmp}"' EXIT
+    set -o pipefail
+    _bash_history_as_zsh "${source_file}" "${target}" > "${tmp}" || return 1
+    if [ ! -s "${tmp}" ]; then
+        logc "    - zsh already has your Bash history"
+        return 0
+    fi
+    count="$(LC_ALL=C awk '!joined { n++ } { joined = /\\$/ } END { print n + 0 }' "${tmp}")"
+    if [ -f "${target}" ]; then
+        cat "${target}" >> "${tmp}" || return 1
+    fi
+    if [ -L "${target}" ]; then
+        cat "${tmp}" > "${target}" || return 1
+    else
+        mv -f "${tmp}" "${target}" || return 1
+    fi
+    logc "    - copied {{BOLD}}${count}{{RESET}} commands from your Bash history to {{BLUE}}${target}{{RESET}}"
+)
+
 # switch_to_zsh
 #
-# Installs zsh, configures it for the user and makes it their login
-# shell. On NixOS the login shell is declared in configuration.nix, so
+# Installs zsh, configures it for the user, copies their Bash history and
+# makes it their login shell. On NixOS the login shell is declared in configuration.nix, so
 # that last part becomes a printed follow-up.
 function switch_to_zsh() {
     if ! has_command "zsh"; then
@@ -1981,7 +2093,11 @@ function switch_to_zsh() {
         fi
     fi
 
-    configure_zsh_for_user || BOOTSTRAP_FAILED+=("zsh config (.zshrc)")
+    if configure_zsh_for_user; then
+        copy_bash_history_to_zsh || BOOTSTRAP_FAILED+=("Bash history copy")
+    else
+        BOOTSTRAP_FAILED+=("zsh config (.zshrc)")
+    fi
 
     if is_nixos; then
         logc "    - on NixOS the login shell is declared in {{BOLD}}configuration.nix{{RESET}}; add:"
@@ -2953,6 +3069,328 @@ function _pq_ssh_enable_server() {
     else
         BOOTSTRAP_TODO+=("restart sshd to load its post-quantum host key")
     fi
+}
+
+# ---------------------------------------------------------------------------
+# Rex on Debian and Ubuntu
+# ---------------------------------------------------------------------------
+
+# _rex_package_bin
+#
+# Prints the path of the `rex` binary that the APT package installs.
+#
+# ## Environment Variables
+#
+# - `ADAPTIVE_REX_BIN` -- overrides the path (for tests)
+function _rex_package_bin() {
+    echo "${ADAPTIVE_REX_BIN:-/usr/bin/rex}"
+}
+
+# _rex_package
+#
+# Prints which package named `rex` is installed: "rex" for the terminal
+# multiplexer, or "other" for (R)?ex, the unrelated Perl automation tool that
+# Debian and Ubuntu ship under the same name. Fails when neither is installed.
+function _rex_package() {
+    local info
+    # shellcheck disable=SC2016 # dpkg-query expands these fields
+    info="$(dpkg-query -W -f='${db:Status-Abbrev}|${Maintainer}' rex 2> /dev/null)" || return 1
+    case "${info}" in
+        ?i*"|"*[Ss]uperlogical*) echo "rex" ;;
+        ?i*) echo "other" ;;
+        *) return 1 ;;
+    esac
+}
+
+# _rex_version <path>
+#
+# Prints the version of a Rex binary. Fails for any other program named rex,
+# including the Perl one, which is a script and is never run.
+function _rex_version() {
+    local -r file="${1:?path missing in call to _rex_version}"
+    local magic output
+    [ -x "${file}" ] && [ -f "${file}" ] || return 1
+    magic="$(head -c 2 "${file}" 2> /dev/null | tr -d '\0')"
+    [ "${magic}" != "#!" ] || return 1
+    output="$("${file}" version < /dev/null 2> /dev/null)" || return 1
+    [[ "${output}" == "rex "[0-9]*"api: "* ]] || return 1
+    output="${output%%$'\n'*}"
+    echo "${output#rex }"
+}
+
+# _rex_unpackaged_copies
+#
+# Prints the path of each Rex binary that APT does not manage, one per line:
+# those on PATH and those where Rex's install script puts them.
+function _rex_unpackaged_copies() {
+    local -r packaged="$(_rex_package_bin)"
+    local -a seen=()
+    local file other
+    while IFS= read -r file; do
+        [ -n "${file}" ] && [ -e "${file}" ] || continue
+        [[ "${file}" -ef "${packaged}" ]] && continue
+        for other in ${seen[@]+"${seen[@]}"}; do
+            [[ "${file}" -ef "${other}" ]] && continue 2
+        done
+        _rex_version "${file}" > /dev/null || continue
+        seen+=("${file}")
+        echo "${file}"
+    done <<< "$(printf '%s\n' "${HOME}/.local/bin/rex" /usr/local/bin/rex; type -aP rex 2> /dev/null)"
+}
+
+# _rex_channel <version>
+#
+# Prints the release channel a version came from. Rex refuses data written by
+# a newer version, so a move must not fall back to an older channel.
+function _rex_channel() {
+    case "${1:-}" in
+        *snapshot*) echo "snapshot" ;;
+        *preview*) echo "preview" ;;
+        *) echo "stable" ;;
+    esac
+}
+
+# _rex_apt_install [channel]
+#
+# Adds the Rex repository and installs the package with Rex's own script. It
+# also pins that repository above the unrelated `rex` package, which a plain
+# `apt install rex` would pick. `apt upgrade` updates Rex from then on.
+function _rex_apt_install() {
+    local -r channel="${1:-stable}"
+    logc "    - installing {{BOLD}}{{BLUE}}Rex{{RESET}} {{DIM}}(apt, ${channel} channel){{RESET}}"
+    _run_remote_script "https://pkgs.superlogical.com/rex/install.sh" sh --channel "${channel}" < /dev/null || return 1
+    hash -r
+    [ "$(_rex_package)" = "rex" ]
+}
+
+# _rex_systemd_running
+#
+# Returns true when systemd manages this host. Containers often have
+# `systemctl` without a running systemd.
+function _rex_systemd_running() {
+    has_command "systemctl" && [ -d /run/systemd/system ]
+}
+
+# _rex_service_enabled
+#
+# Returns true when Rex already starts with the host, as this account's own
+# server or as one of the system-wide services.
+function _rex_service_enabled() {
+    systemctl --user is-enabled --quiet rex.service rex.socket 2> /dev/null \
+        || systemctl is-enabled --quiet rex.service rex.socket \
+            rex-login-server.service rex-login-server.socket 2> /dev/null
+}
+
+# _bootstrap_offer_rex_service <rex_path>
+#
+# Offers to start this account's Rex server with the host. `rex server install`
+# leaves a server that is already in use alone.
+function _bootstrap_offer_rex_service() {
+    local -r rex="${1:?rex path missing in call to _bootstrap_offer_rex_service}"
+    if ! _rex_systemd_running; then
+        logc "    - {{DIM}}skipped the Rex service: systemd is not running on this host{{RESET}}"
+        return 0
+    fi
+    if _rex_service_enabled; then
+        logc "    - {{BOLD}}Rex{{RESET}} is already set up to start with this host"
+        return 0
+    fi
+
+    confirm "Set up Rex as a service that starts with this host?" || return 0
+    # The socket alone would wait for a first connection before starting Rex
+    if ! _bootstrap_exec "${rex}" server install < /dev/null \
+        || ! _bootstrap_exec systemctl --user enable rex.service; then
+        logc "    - {{YELLOW}}WARN:{{RESET}} could not set up the {{BOLD}}Rex{{RESET}} service"
+        BOOTSTRAP_FAILED+=("Rex service")
+        return 0
+    fi
+    BOOTSTRAP_INSTALLED+=("Rex service")
+
+    # Without the socket, another server is in use and this one has to wait
+    if ! systemctl --user is-active --quiet rex.socket 2> /dev/null; then
+        BOOTSTRAP_TODO+=("the Rex service takes over at the next boot, because a Rex server is already in use")
+    elif ! _bootstrap_exec systemctl --user start rex.service; then
+        logc "    - {{YELLOW}}WARN:{{RESET}} the {{BOLD}}Rex{{RESET}} service did not start"
+        BOOTSTRAP_FAILED+=("Rex service start")
+    fi
+}
+
+# _rex_repoint_units <old_path> <new_path>
+#
+# Points the systemd units and drop-ins that name one Rex binary at another,
+# keeping their other options. Covers this account's units and the system's.
+function _rex_repoint_units() {
+    local -r old="${1:?old path missing in call to _rex_repoint_units}"
+    local -r new="${2:?new path missing in call to _rex_repoint_units}"
+    local -r user_dir="${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user"
+    local -r system_dir="${ADAPTIVE_SYSTEMD_DIR:-/etc/systemd/system}"
+
+    # Units may write the home directory as %h
+    local pattern="(${old//./\\.})"
+    if [[ "${old}" == "${HOME}/"* ]]; then
+        local relative="${old#"${HOME}"}"
+        pattern="(${old//./\\.}|%h${relative//./\\.})"
+    fi
+    # Leave neighbours like rex-open and rex.prev alone
+    local -r before='(^|[^[:alnum:]_./%])' after='([^[:alnum:]_./-]|$)'
+
+    local dir file changed
+    for dir in "${user_dir}" "${system_dir}"; do
+        changed=0
+        for file in "${dir}"/*.service "${dir}"/*.service.d/*.conf; do
+            [ -f "${file}" ] || continue
+            grep -Eq "^[^#]*${before}${pattern}${after}" "${file}" 2> /dev/null || continue
+            logc "    - pointing {{BOLD}}${file}{{RESET}} at {{BOLD}}${new}{{RESET}}"
+            local -a edit=(sed -E -i --follow-symlinks "s#${before}${pattern}${after}#\\1${new}\\3#g" "${file}")
+            if [[ "${dir}" == "${system_dir}" ]]; then
+                _bootstrap_privileged "${edit[@]}" || return 1
+            else
+                _bootstrap_exec "${edit[@]}" || return 1
+            fi
+            changed=1
+        done
+        if [ "${changed}" -eq 0 ] || ! _rex_systemd_running; then
+            continue
+        fi
+        if [[ "${dir}" == "${system_dir}" ]]; then
+            _bootstrap_privileged systemctl daemon-reload || return 1
+            BOOTSTRAP_TODO+=("restart the system services that run Rex to use the apt version; this ends their sessions")
+        else
+            _bootstrap_exec systemctl --user daemon-reload || return 1
+        fi
+    done
+}
+
+# _rex_remove_copy <path>
+#
+# Removes a Rex binary and the `rex-open` link that its install script put
+# beside it. A server still running from the binary keeps working.
+function _rex_remove_copy() {
+    local -r file="${1:?path missing in call to _rex_remove_copy}"
+    local -r link="${file%/*}/rex-open"
+    local -a targets=("${file}")
+    if [ -L "${link}" ] && [[ "${link}" -ef "${file}" ]]; then
+        targets+=("${link}")
+    fi
+    if [ -w "${file%/*}" ]; then
+        _bootstrap_exec rm -f "${targets[@]}"
+    else
+        _bootstrap_privileged rm -f "${targets[@]}"
+    fi
+}
+
+# _rex_restart_if_idle
+#
+# Moves this account's running service to the new binary. A restart ends every
+# program in its sessions, so a server in use is left for the user to restart.
+function _rex_restart_if_idle() {
+    _rex_systemd_running || return 0
+    systemctl --user is-active --quiet rex.service 2> /dev/null || return 0
+
+    # Inside Rex, REX_SERVER can name another server than the service
+    if _bootstrap_exec env -u REX_SERVER "$(_rex_package_bin)" server stop --if-idle < /dev/null 2> /dev/null; then
+        _bootstrap_exec systemctl --user start rex.service
+        return
+    fi
+    logc "    - the {{BOLD}}Rex{{RESET}} service is in use, so it keeps running the old binary until it restarts"
+    BOOTSTRAP_TODO+=("run 'systemctl --user restart rex.service' to finish moving Rex to apt; this ends the programs in your Rex sessions")
+}
+
+# _rex_move_to_apt <path> [<path> ...]
+#
+# Replaces the given Rex binaries with the APT package. The old ones are only
+# removed once the package is installed and the services point at it.
+function _rex_move_to_apt() {
+    local -r packaged="$(_rex_package_bin)"
+    local file
+    if [ "$(_rex_package)" != "rex" ]; then
+        _rex_apt_install "$(_rex_channel "$(_rex_version "$1")")" || return 1
+    fi
+    for file in "$@"; do
+        _rex_repoint_units "${file}" "${packaged}" || return 1
+        logc "    - removing {{BOLD}}${file}{{RESET}}"
+        _rex_remove_copy "${file}" || return 1
+    done
+    hash -r
+    _rex_restart_if_idle
+}
+
+# _bootstrap_offer_rex
+#
+# On Debian and Ubuntu, offers Rex as an APT package so that `apt upgrade`
+# updates it, moves a copy installed another way, and offers to start it with
+# the host.
+function _bootstrap_offer_rex() {
+    supports_nala || return 0
+    # Rex has no package for other architectures
+    case "$(uname -m)" in
+        x86_64 | amd64 | aarch64 | arm64) ;;
+        *) return 0 ;;
+    esac
+    # `su` and `sudo` shells often lack the path to the user's service manager
+    if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then
+        local -x XDG_RUNTIME_DIR
+        XDG_RUNTIME_DIR="/run/user/$(id -u)"
+    fi
+
+    local package file
+    package="$(_rex_package)" || package=""
+    if [ "${package}" = "other" ]; then
+        # Both packages are named rex, so installing one removes the other
+        logc "    - {{DIM}}skipped Rex: the unrelated {{BOLD}}rex{{RESET}}{{DIM}} package, a Perl automation tool, is installed{{RESET}}"
+        return 0
+    fi
+
+    local -a copies=()
+    while IFS= read -r file; do
+        [ -z "${file}" ] || copies+=("${file}")
+    done <<< "$(_rex_unpackaged_copies)"
+
+    if [ "${#copies[@]}" -eq 0 ]; then
+        if [ "${package}" = "rex" ]; then
+            logc "    - {{BOLD}}Rex{{RESET}} is already installed with {{BOLD}}apt{{RESET}}"
+        else
+            confirm "Install Rex (terminal multiplexer)?" || return 0
+            if ! _rex_apt_install; then
+                logc "    - {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}Rex{{RESET}}"
+                BOOTSTRAP_FAILED+=("Rex")
+                return 0
+            fi
+            BOOTSTRAP_INSTALLED+=("Rex (apt)")
+        fi
+        _bootstrap_offer_rex_service "$(_rex_package_bin)"
+        return 0
+    fi
+
+    if [ "${package}" = "rex" ]; then
+        logc "    - {{BOLD}}rex{{RESET}} is installed with {{BOLD}}apt{{RESET}}, but there is another copy outside it {{DIM}}($(_bootstrap_join "${copies[@]}")){{RESET}}"
+    else
+        logc "    - {{BOLD}}rex{{RESET}} is installed on the system but not using the {{REVERSE}}apt{{NO_REVERSE}} package manager {{DIM}}($(_bootstrap_join "${copies[@]}")){{RESET}}"
+    fi
+    for file in "${copies[@]}"; do
+        case "${file}" in
+            "${HOME}/.local/bin/rex" | /usr/local/bin/rex) ;;
+            *)
+                # Nix, Homebrew or a custom build: deleting its file would break it
+                logc "    - {{DIM}}not moved: ${file} was not put there by Rex's install script{{RESET}}"
+                BOOTSTRAP_TODO+=("uninstall ${file} with the tool that installed it, then run adaptive_bootstrap to get Rex from apt")
+                _bootstrap_offer_rex_service "${copies[0]}"
+                return 0
+                ;;
+        esac
+    done
+
+    if ! confirm "Move Rex to an apt install?"; then
+        _bootstrap_offer_rex_service "${copies[0]}"
+        return 0
+    fi
+    if ! _rex_move_to_apt "${copies[@]}"; then
+        logc "    - {{YELLOW}}WARN:{{RESET}} could not finish moving {{BOLD}}Rex{{RESET}} to apt"
+        BOOTSTRAP_FAILED+=("Rex (move to apt)")
+        return 0
+    fi
+    BOOTSTRAP_INSTALLED+=("Rex (moved to apt)")
+    _bootstrap_offer_rex_service "$(_rex_package_bin)"
 }
 
 # ---------------------------------------------------------------------------
@@ -4791,11 +5229,228 @@ function _bootstrap_step_pq_ssh_keys() {
     _ssh_protect_files
 }
 
+# _stores_file_modes <dir>
+#
+# Tests whether the filesystem of the directory keeps POSIX modes, using a
+# temporary file. FAT, exFAT and Windows drives mounted in WSL often do not.
+function _stores_file_modes() {
+    local probe rc=1
+    probe="$(mktemp "${1}/.adaptive-mode.XXXXXX" 2> /dev/null)" || return 1
+    if chmod 400 "${probe}" 2> /dev/null && [ -n "$(find "${probe}" -perm 400)" ] &&
+        chmod 600 "${probe}" 2> /dev/null && [ -n "$(find "${probe}" -perm 600)" ]; then
+        rc=0
+    fi
+    rm -f "${probe}"
+    return "${rc}"
+}
+
+# bootstrap_step_env_file
+#
+# Step 11: offers to set ~/.env, which often holds tokens, to mode 400. A
+# symlink is followed to the file that holds the content. Skipped where the
+# filesystem does not keep POSIX modes.
+function bootstrap_step_env_file() {
+    logc "\n{{BOLD}}11. Environment file{{RESET}}"
+    local -r env_file="${HOME}/.env"
+    if [ ! -f "${env_file}" ]; then
+        logc "    - {{DIM}}there is no ~/.env file{{RESET}}"
+        return 0
+    fi
+    if is_windows; then
+        logc "    - {{DIM}}skipped: Git Bash cannot store the mode of ~/.env{{RESET}}"
+        return 0
+    fi
+    if [ -n "$(find -L "${env_file}" -perm 400)" ]; then
+        logc "    - {{BOLD}}~/.env{{RESET}} is only readable by you (mode 400)"
+        return 0
+    fi
+    if [ ! -O "${env_file}" ]; then
+        logc "    - {{YELLOW}}~/.env{{RESET}} is not mode 400 and belongs to another user"
+        BOOTSTRAP_TODO+=("ask the owner of ~/.env to set it to mode 400, or replace it with your own copy")
+        return 0
+    fi
+
+    local target="${env_file}" link hops=0
+    while [ -L "${target}" ] && [ "${hops}" -lt 20 ]; do
+        link="$(readlink "${target}")" || break
+        case "${link}" in
+            /*) target="${link}" ;;
+            *) target="$(dirname "${target}")/${link}" ;;
+        esac
+        hops=$((hops + 1))
+    done
+    if ! _stores_file_modes "$(dirname "${target}")"; then
+        logc "    - {{DIM}}skipped: the filesystem of ~/.env does not store POSIX modes{{RESET}}"
+        return 0
+    fi
+
+    logc "    - {{YELLOW}}~/.env{{RESET}} often holds tokens and API keys, but is not mode 400 (readable only by you)"
+    if ! confirm "Set ~/.env to mode 400?"; then
+        return 0
+    fi
+    if _bootstrap_exec chmod 400 "${env_file}"; then
+        logc "    - set {{BOLD}}~/.env{{RESET}} to mode 400"
+    else
+        BOOTSTRAP_FAILED+=("~/.env permissions")
+    fi
+}
+
+# _startup_file_mentions <extended_regex> <file> [<file> ...]
+#
+# Tests whether a startup file has a line that matches and is not a comment.
+function _startup_file_mentions() {
+    local -r pattern="${1:?pattern missing in call to _startup_file_mentions}"
+    shift
+    local file
+    for file in "$@"; do
+        if [ -r "${file}" ] && grep -v '^[[:space:]]*#' "${file}" | grep -qE "${pattern}"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# install_zsh_suggestions
+#
+# Installs zsh-autosuggestions with the host's package manager, or clones it
+# into ~/.zsh where no package is available.
+function install_zsh_suggestions() {
+    local -r name="zsh-autosuggestions"
+    if install_from_spec "${name}" "brew:${name}" "port:${name}" "apt:${name}" "dnf:${name}" "pacman:${name}" \
+        "apk:${name}" "zypper:${name}" "nix:${name}" && zsh_suggestions_file > /dev/null; then
+        return 0
+    fi
+    if ! has_command "git"; then
+        logc "    - {{RED}}ERROR:{{RESET}} {{BOLD}}git{{RESET}} is needed to install ${name}"
+        return 1
+    fi
+    logc "    - cloning {{BOLD}}{{BLUE}}${name}{{RESET}} into ~/.zsh"
+    _bootstrap_exec git clone --quiet --depth 1 "https://github.com/zsh-users/${name}" "${HOME}/.zsh/${name}" &&
+        zsh_suggestions_file > /dev/null
+}
+
+# _extract_tar_xz <archive> <dir>
+#
+# Extracts an xz archive, installing xz if tar needs it. Windows has its own
+# tar, which may read xz where Git Bash's cannot.
+function _extract_tar_xz() {
+    tar -xJf "${1}" -C "${2}" 2> /dev/null && return 0
+    if is_windows; then
+        "$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/tar.exe" -xf "$(cygpath -w "${1}")" -C "$(cygpath -w "${2}")"
+        return
+    fi
+    ! has_command "xz" || return 1
+    install_from_spec "xz" brew:xz port:xz apt:xz-utils dnf:xz yum:xz pacman:xz apk:xz zypper:xz nix:xz || return 1
+    _bootstrap_refresh_path
+    tar -xJf "${1}" -C "${2}"
+}
+
+# install_bash_suggestions
+#
+# Installs ble.sh into ~/.local/share/blesh from the upstream nightly build,
+# which is the version its authors recommend. The last stable release is from
+# 2023.
+function install_bash_suggestions() (
+    url="https://github.com/akinomyoga/ble.sh/releases/download/nightly/ble-nightly.tar.xz"
+    tmp="$(mktemp -d "${TMPDIR:-/tmp}/adaptive-blesh.XXXXXX")" || return 1
+    trap 'rm -rf "${tmp}"' EXIT
+    logc "    - installing {{BOLD}}{{BLUE}}ble.sh{{RESET}} into ~/.local/share/blesh"
+    if has_command "curl"; then
+        _bootstrap_exec curl -fsSL "${url}" -o "${tmp}/ble.tar.xz" || return 1
+    elif has_command "wget"; then
+        _bootstrap_exec wget -qO "${tmp}/ble.tar.xz" "${url}" || return 1
+    else
+        logc "    - {{RED}}ERROR:{{RESET}} {{BOLD}}curl{{RESET}} or {{BOLD}}wget{{RESET}} is needed to install ble.sh"
+        return 1
+    fi
+    _extract_tar_xz "${tmp}/ble.tar.xz" "${tmp}" || return 1
+    _bootstrap_exec bash "${tmp}/ble-nightly/ble.sh" --install "${HOME}/.local/share" > /dev/null || return 1
+    bash_suggestions_file > /dev/null
+)
+
+# _bootstrap_offer_zsh_history
+#
+# Offers to save zsh's history when the calling zsh does not, because
+# suggestions come from it. Other callers cannot tell, so they are not asked.
+function _bootstrap_offer_zsh_history() {
+    local -r zshrc="${ZDOTDIR:-${HOME}}/.zshrc"
+    [ "${ADAPTIVE_ZSH_SAVEHIST:-}" = 0 ] || return 0
+    # Already set, but the calling shell started before that
+    ! _startup_file_mentions 'SAVEHIST=' "${zshrc}" || return 0
+
+    logc "    - zsh does not save its history, so it can only suggest commands from the current session"
+    confirm "Save zsh history in ~/.zsh_history?" || return 0
+    _zsh_add_history_settings || BOOTSTRAP_FAILED+=("zsh history")
+}
+
+# bootstrap_step_suggestions [running_bash_version]
+#
+# Step 12: offers history suggestions, shown in grey while typing. An empty
+# version means the caller runs zsh. zsh, as the caller or login shell, gets
+# zsh-autosuggestions, and Bash gets ble.sh.
+function bootstrap_step_suggestions() {
+    logc "\n{{BOLD}}12. History suggestions{{RESET}}"
+    local -r version="${1:-}"
+    local current
+    current="$(login_shell)" || current=""
+
+    if [ -z "${version}" ] || [ "${current##*/}" = zsh ]; then
+        if zsh_suggestions_file > /dev/null ||
+            _startup_file_mentions 'autosuggestions' "${ZDOTDIR:-${HOME}}/.zshrc" "${ZDOTDIR:-${HOME}}/.zpreztorc"; then
+            logc "    - {{BOLD}}zsh-autosuggestions{{RESET}} is already installed"
+        else
+            logc "    - {{BOLD}}{{GREEN}}zsh-autosuggestions{{RESET}} suggests commands from your history in grey as you type"
+            confirm "Install zsh-autosuggestions?" || return 0
+            if ! install_zsh_suggestions; then
+                BOOTSTRAP_FAILED+=("zsh-autosuggestions")
+                return 0
+            fi
+            BOOTSTRAP_INSTALLED+=("zsh-autosuggestions")
+            logc "    - press {{BOLD}}Right arrow{{RESET}} to accept a suggestion"
+        fi
+        _bootstrap_offer_zsh_history
+        return 0
+    fi
+
+    if _startup_file_mentions 'ble\.sh|blesh' "${HOME}/.bashrc" "${HOME}/.bash_profile"; then
+        logc "    - {{BOLD}}ble.sh{{RESET}} is already set up in your Bash startup files"
+        return 0
+    fi
+    if [ "${version%%.*}" -lt 4 ]; then
+        logc "    - {{DIM}}skipped: suggestions need Bash 4 or newer, and this is ${version}{{RESET}}"
+        return 0
+    fi
+    local installed=0
+    ! bash_suggestions_file > /dev/null || installed=1
+    if [ "${installed}" -eq 1 ] && [ -f "${HOME}/.adaptive-suggestions" ]; then
+        logc "    - {{BOLD}}ble.sh{{RESET}} is already installed"
+        return 0
+    fi
+
+    logc "    - {{BOLD}}{{GREEN}}ble.sh{{RESET}} suggests commands from your history in grey as you type"
+    logc "      {{DIM}}it replaces Bash's line editor, and also adds syntax highlighting and completion menus{{RESET}}"
+    if [ "${installed}" -eq 1 ]; then
+        confirm "Load the installed ble.sh in Bash?" || return 0
+    else
+        confirm "Install ble.sh?" || return 0
+        if ! install_bash_suggestions; then
+            BOOTSTRAP_FAILED+=("ble.sh")
+            return 0
+        fi
+        BOOTSTRAP_INSTALLED+=("ble.sh")
+    fi
+    if : > "${HOME}/.adaptive-suggestions"; then
+        logc "    - start a new shell to use it, then press {{BOLD}}Right arrow{{RESET}} to accept a suggestion"
+    else
+        BOOTSTRAP_FAILED+=("ble.sh preference")
+    fi
+}
+
 # adaptive_bootstrap_run [running_bash_version]
 #
 # Runs the interactive first-run setup for Starship, the login shell,
-# build tools, core utilities, uv, JavaScript, Rust, just, Neovim, Tree-sitter CLI,
-# AI agents and post-quantum SSH. Returns non-zero when a requested step fails.
+# build tools, core utilities, Rex, uv, JavaScript, Rust, just, Neovim, Tree-sitter CLI,
+# AI agents, post-quantum SSH, ~/.env and history suggestions. Returns non-zero when a requested step fails.
 function adaptive_bootstrap_run() {
     local where
     # ssh and the installers run commands through $SHELL
@@ -4816,6 +5471,7 @@ function adaptive_bootstrap_run() {
     bootstrap_step_shell "${1-${BASH_VERSION}}"
     bootstrap_step_build_tools
     bootstrap_step_core_utils
+    _bootstrap_offer_rex
     bootstrap_step_uv
     bootstrap_step_javascript
     bootstrap_step_rust
@@ -4823,6 +5479,8 @@ function adaptive_bootstrap_run() {
     bootstrap_step_neovim
     bootstrap_step_ai_agents
     bootstrap_step_pq_ssh
+    bootstrap_step_env_file
+    bootstrap_step_suggestions "${1-${BASH_VERSION}}"
 
     if [ "${#BOOTSTRAP_INSTALLED[@]}" -gt 0 ] || [ "${#BOOTSTRAP_FAILED[@]}" -gt 0 ] || [ "${#BOOTSTRAP_TODO[@]}" -gt 0 ]; then
         logc ""

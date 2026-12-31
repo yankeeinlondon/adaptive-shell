@@ -787,6 +787,7 @@ bootstrap_step_javascript() { :; }
 bootstrap_step_neovim() { :; }
 bootstrap_step_ai_agents() { :; }
 bootstrap_step_pq_ssh() { :; }
+bootstrap_step_suggestions() { :; }
 adaptive_bootstrap_run`
     const recordJustInstall = `
 eval "recording_$(declare -f _bootstrap_exec)"
@@ -874,6 +875,7 @@ ${runRustAndJust}`
 bootstrap_step_starship() { :; }
 bootstrap_step_shell() { :; }
 bootstrap_step_build_tools() { :; }
+_bootstrap_offer_rex() { :; }
 bootstrap_step_uv() { :; }
 bootstrap_step_javascript() { :; }
 bootstrap_step_rust() { :; }
@@ -881,6 +883,7 @@ _bootstrap_offer_just() { :; }
 bootstrap_step_neovim() { :; }
 bootstrap_step_ai_agents() { :; }
 bootstrap_step_pq_ssh() { :; }
+bootstrap_step_suggestions() { :; }
 adaptive_bootstrap_run`
 
     it.each(['debian', 'ubuntu'])('offers Nala on %s and uses it for subsequent packages', distro => {
@@ -965,6 +968,7 @@ _bootstrap_offer_just() { :; }
 bootstrap_step_neovim() { :; }
 bootstrap_step_ai_agents() { :; }
 bootstrap_step_pq_ssh() { :; }
+bootstrap_step_suggestions() { :; }
 adaptive_bootstrap_run`
 
     it('skips the offer when uv is already installed', () => {
@@ -1215,7 +1219,7 @@ has_function edit_prompt
       const result = runPromptEdit()
       expect(result.status).toBe(0)
       expect(result.stdout).toContain('PROMPT: Enable Ctrl+X Ctrl+E')
-      expect(result.stderr).toContain('11. Prompt editing')
+      expect(result.stderr).toContain('13. Prompt editing')
       expect(result.stderr).toContain('for this and future interactive shells')
       expect(result.stderr).toMatch(/Cmd\+E (shell binding is ready|uses Bash's edit-and-execute binding)/)
       expect(existsSync(join(home, '.adaptive-prompt-edit'))).toBe(true)
@@ -1223,7 +1227,7 @@ has_function edit_prompt
       const next = runPromptEdit({ offer: false })
       expect(next.status).toBe(0)
       expect(next.stdout).toBe('')
-      expect(next.stderr).not.toContain('11. Prompt editing')
+      expect(next.stderr).not.toContain('13. Prompt editing')
     })
 
     it('skips the offer when zoxide is installed', () => {

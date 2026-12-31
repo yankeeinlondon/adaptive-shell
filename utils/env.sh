@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 
-# Source guard - prevents re-execution when sourced multiple times
-[[ -n "${__ENV_SH_LOADED:-}" ]] && declare -f "append_to_path" "use_adaptive_editor_paths" "repair_shell_var" > /dev/null && return
+# Source guard - prevents re-execution when sourced multiple times. Add each new
+# function that adaptive.sh calls, or shells that loaded an older version of this
+# file will not get it when they source adaptive.sh again.
+[[ -n "${__ENV_SH_LOADED:-}" ]] && declare -f "append_to_path" "use_adaptive_editor_paths" "repair_shell_var" "warn_archived_ssh_keys" "warn_exported_secrets" > /dev/null && return
 __ENV_SH_LOADED=1
 
 # append_to_path <path>
@@ -123,6 +125,59 @@ function warn_archived_ssh_keys() {
     [ -n "${names}" ] || return 0
     logc "- {{YELLOW}}WARN:{{RESET}} archived SSH keys are still in {{BOLD}}~/.ssh{{RESET}}: ${names}"
     logc "  {{DIM}}run {{RESET}}{{BOLD}}adaptive_bootstrap{{RESET}}{{DIM}} to check that your hosts accept the new keys, then delete the archived ones{{RESET}}"
+}
+
+# exported_secret_names <file>
+#
+# Prints the name of each variable containing TOKEN or API_KEY that the shell
+# startup file exports, one per line. Commented-out lines are ignored, and
+# values are never printed.
+function exported_secret_names() {
+    local -r file="${1:?no file passed to exported_secret_names()}"
+    [ -r "${file}" ] || return 0
+    awk '
+        /^[[:space:]]*#/ { next }
+        {
+            line = " " $0
+            while (match(line, /[[:space:];&|({](export|(declare|typeset)[[:space:]]+-[A-Za-z]*x[A-Za-z]*)[[:space:]]+/)) {
+                line = substr(line, RSTART + RLENGTH)
+                # the first name may have no value; later ones need "=" so
+                # that words inside a value are not taken for names
+                rest = line
+                pattern = "^[A-Za-z_][A-Za-z0-9_]*"
+                while (match(rest, pattern)) {
+                    name = substr(rest, RSTART, RLENGTH)
+                    gsub(/[[:space:]=]/, "", name)
+                    if (name ~ /TOKEN|API_KEY/ && !seen[name]++) print name
+                    rest = substr(rest, RSTART + RLENGTH)
+                    pattern = "[[:space:]][A-Za-z_][A-Za-z0-9_]*="
+                }
+            }
+        }
+    ' "${file}"
+}
+
+# warn_exported_secrets
+#
+# Warns on stderr when ~/.zshrc or ~/.bashrc exports a variable whose name
+# contains TOKEN or API_KEY, and suggests ~/.env, which adaptive.sh loads and
+# exports. Says nothing in a non-interactive shell.
+function warn_exported_secrets() {
+    [[ "$-" == *i* ]] || return 0
+    local file label name names found=0
+    for file in "${ZDOTDIR:-${HOME}}/.zshrc" "${HOME}/.bashrc"; do
+        names=""
+        while IFS= read -r name; do
+            [ -z "${name}" ] || names="${names:+${names}, }${name}"
+        done <<< "$(exported_secret_names "${file}")"
+        [ -n "${names}" ] || continue
+        found=1
+        label="${file#"${HOME}/"}"
+        [ "${label}" = "${file}" ] || label="~/${label}"
+        logc "- {{YELLOW}}WARN:{{RESET}} {{BOLD}}${label}{{RESET}} exports what look like secrets: ${names}"
+    done
+    [ "${found}" -eq 1 ] || return 0
+    logc "  {{DIM}}move them to a private file such as {{RESET}}{{BOLD}}~/.env{{RESET}}{{DIM}} (mode 400), which adaptive.sh loads and exports{{RESET}}"
 }
 
 # use_adaptive_editor_paths
