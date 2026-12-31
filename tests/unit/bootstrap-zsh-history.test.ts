@@ -54,7 +54,7 @@ copy_bash_history_to_zsh`, 'zsh_reads; cat "$HOME/.bash_history"')
   })
 
   it('has zsh save its history when it does not', () => {
-    const result = copy('echo "# mine" > "$HOME/.zshrc"; echo ls > "$HOME/.bash_history"',
+    const result = copy('echo "unset SAVEHIST" > "$HOME/.zshrc"; echo ls > "$HOME/.bash_history"',
       'grep -c "^SAVEHIST=" "$HOME/.zshrc"; cat "$HOME/.zsh_history"')
     expect(result.stdout).toBe('1\nls\n')
   })

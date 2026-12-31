@@ -265,7 +265,7 @@ echo 'ssh-mldsa44-ed25519 AAAA' > "$HOME/.ssh/extra.conf"
 ssh() { command ssh -F "$HOME/.ssh/config" "$@"; }
 _bootstrap_exec() { if [ "$1" = chmod ]; then "$@"; else recording__bootstrap_exec "$@"; fi; }
 bootstrap_step_pq_ssh`)
-      expect(result.stderr).toMatch(/extra\.conf: line 1: Bad\s+configuration option: ssh-mldsa44-ed25519/)
+      expect(result.stderr).toMatch(/extra\.conf:\s+line 1:\s+Bad\s+configuration\s+option:\s+ssh-mldsa44-ed25519/)
       expect(plain(result.stderr)).toContain("✗ ssh can't read your SSH config")
       expect(result.stdout).toContain("FAILED: couldn't read the SSH config")
       expect(result.stdout).not.toContain('ASKED:')

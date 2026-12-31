@@ -47,7 +47,7 @@ ssh -Q key | grep mldsa
 echo "SOURCE: $(cat "$SHIM/../source")"
 [ -L "$SHIM/ssh-agent" ] && echo "LINKED"`, { host: 'mac' })
         expect(result.stderr).toContain('ssh runs OpenSSH 9.9, but 10.3 is installed')
-        expect(result.stderr).toMatch(/\/old comes before\s+\S+\/new on PATH/)
+        expect(result.stderr).toMatch(/\/old\s+comes before\s+\S+\/new\s+on PATH/)
         expect(result.stderr).toContain('OpenSSH 10.3 now runs first')
         expect(result.stdout).not.toContain('ASKED')
         expect(result.stdout).toMatch(/ACTIVE: \S+\/adaptive\/ssh\/bin\/ssh \S+\/adaptive\/ssh\/bin\/ssh-keygen/)

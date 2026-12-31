@@ -186,7 +186,7 @@ ${runJavaScriptStep}`
 
       it('lists each follow-up on its own line with its paths in reverse video', () => {
         const result = runBootstrap({ commands: installed, script: `${oldNode}\n${prefixNode}\n${runJavaScriptStep}` })
-        expect(result.stderr).toMatch(/→\S* next\n {8}\S*•\S* JavaScript: put \x1b\[7m\/\S+\/bin\x1b\[27m \x1b\[3mbefore\x1b\[23m /)
+        expect(result.stderr).toMatch(/→\S* next\n {8}\S*•\S* JavaScript: put\s+\x1b\[7m\/\S+\/bin\x1b\[27m\s+\x1b\[3mbefore\x1b\[23m\s/)
         expect(result.stderr).toContain('to use \x1b[1mNode.js 24\x1b[0m')
 
         const paths = runBootstrap({ script: `_bootstrap_highlight_paths 'add ~/.ssh/id_rsa.pub to gh, see /etc/ssh/a*, then (/etc/ssh) or a/b.'` })
