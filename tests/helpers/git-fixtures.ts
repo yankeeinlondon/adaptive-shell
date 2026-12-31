@@ -9,6 +9,7 @@
 import { mkdirSync, rmSync, existsSync, writeFileSync } from 'fs'
 import { join, dirname } from 'path'
 import { execSync } from 'child_process'
+import { makeTestDir } from './sandbox'
 
 /**
  * Definition for a git-based fixture
@@ -48,7 +49,7 @@ export class GitFixtureManager {
    * @param baseName - Base name for the temp directory (e.g., 'lang-js-git')
    */
   constructor(private baseName: string) {
-    this.tempDir = join(process.cwd(), 'tests', `.tmp-${baseName}`)
+    this.tempDir = makeTestDir(baseName)
   }
 
   /**

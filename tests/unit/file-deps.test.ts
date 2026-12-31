@@ -20,7 +20,7 @@ describe.skipIf(skipTest)('file dependency analysis', () => {
     if (skipTest) return
 
     // Create a temporary test file with known dependencies
-    tempTestFile = join(tmpdir(), `test-file-deps-${Date.now()}.sh`)
+    tempTestFile = join(tmpdir(), `test-file-deps-${process.pid}-${Date.now()}.sh`)
     writeFileSync(tempTestFile, `#!/usr/bin/env bash
 
 # Test file with dependencies

@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { sourceScript } from "../helpers"
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from 'vitest'
+import { execSync } from 'child_process'
+import { makeTestDir, sourceScript as sourceIn } from "../helpers"
 import { mkdirSync, writeFileSync, rmSync, existsSync } from 'fs'
 import { join } from 'path'
 
@@ -7,9 +8,22 @@ import { join } from 'path'
 const slashes = (path: string) => path.replace(/\\/g, '/')
 
 describe('filesystem utilities', () => {
-  const testDir = join(process.cwd(), 'tests', '.tmp-filesystem-test')
+  // A repository of its own, so nothing is written to this checkout
+  const project = makeTestDir('filesystem')
+  const testDir = join(project, 'tests', '.tmp-filesystem-test')
   const testFile = join(testDir, 'test-file.txt')
   const testFile2 = join(testDir, 'config.txt')
+
+  const sourceScript = (source: string) => sourceIn(source, { cwd: project })
+
+  beforeAll(() => {
+    execSync('git init', { cwd: project, stdio: 'pipe' })
+    writeFileSync(join(project, 'package.json'), '{}')
+    // The scripts under test still come from this checkout
+    writeFileSync(join(project, 'utils.sh'), 'source "${ADAPTIVE_SHELL}/utils.sh"\n')
+  })
+
+  afterAll(() => rmSync(project, { recursive: true, force: true }))
 
   beforeEach(() => {
     // Clean up and create fresh test directory
@@ -356,7 +370,7 @@ describe('filesystem utilities', () => {
     // testDir is at depth 2 (./tests/.tmp-filesystem-test)
     // Adding 2 more levels (a/b) puts file at depth 5: ./tests/.tmp-filesystem-test/a/b/deep.txt
     const deepDir = join(testDir, 'a', 'b')
-    const fileInPwd = join(process.cwd(), 'example.txt')
+    const fileInPwd = join(project, 'example.txt')
     const fileInSubDir = join(subDir, 'nested.txt')
     const fileInDeepDir = join(deepDir, 'deep.txt')
 

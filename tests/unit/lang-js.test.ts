@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { mkdirSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
-import { runInShell, GitFixtureManager, GitFixtureDef, COMMON_GIT_PATTERNS } from "../helpers"
+import { runInShell, GitFixtureManager, GitFixtureDef, COMMON_GIT_PATTERNS, makeTestDir } from "../helpers"
 
 /** Project root for absolute path references */
 const PROJECT_ROOT = process.cwd()
@@ -131,7 +131,7 @@ describe("lang-js", { concurrent: true }, () => {
 
     it('should return 1 when not a JS project', () => {
       // Use a temp directory outside the repo to avoid inheriting repo's pnpm-lock.yaml
-      const tmpDir = `/tmp/pkg-mgr-nojs-${Date.now()}`
+      const tmpDir = makeTestDir('pkg-mgr-nojs')
       mkdirSync(tmpDir, { recursive: true })
       writeFileSync(join(tmpDir, 'readme.txt'), 'not a js project')
       try {
@@ -173,7 +173,7 @@ describe("lang-js", { concurrent: true }, () => {
 
     it('should return 1 when no package.json exists', () => {
       // Use a temp directory outside the repo to avoid inheriting repo's package.json
-      const tmpDir = `/tmp/pkg-json-empty-${Date.now()}`
+      const tmpDir = makeTestDir('pkg-json-empty')
       mkdirSync(tmpDir, { recursive: true })
       writeFileSync(join(tmpDir, 'readme.txt'), 'no package.json here')
       try {

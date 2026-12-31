@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest'
-import { isShellAvailable, runInShell, sourceScript } from "../helpers"
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { rmSync } from 'node:fs'
+import { isShellAvailable, makeTestDir, runInShell, sourceScript } from "../helpers"
 
 const shells = (['bash', 'zsh'] as const).filter(shell => isShellAvailable(shell))
 
@@ -38,6 +39,16 @@ const guestLookupSetup = `
             *) return 22 ;;
         esac
     }
+`
+
+// The tests can themselves run inside a Proxmox guest
+const guestKind = (kind: 'none' | 'lxc' | 'vm') => `
+    source ./utils/pve.sh
+    is_lxc() { ${kind === 'lxc' ? 'return 0' : 'return 1'}; }
+    is_vm() { ${kind === 'vm' ? 'return 0' : 'return 1'}; }
+    is_kvm_vm() { ${kind === 'vm' ? 'return 0' : 'return 1'}; }
+    is_pve_lxc() { return 0; }
+    is_pve_vm() { return 0; }
 `
 
 describe('Proxmox VE utilities - API Functions', () => {
@@ -122,72 +133,39 @@ describe('Proxmox VE utilities - API Functions', () => {
     })
 
     describe('has_pve_api_key()', () => {
-        describe('environment variable checks', () => {
-            it('should return success when PVE_API_KEY env var is set', () => {
-                const api = sourceScript('./utils/pve.sh', {
-                    env: { ...process.env, PVE_API_KEY: 'test-api-key-12345' }
-                })('has_pve_api_key')()
-                expect(api).toBeSuccessful()
-            })
+        const keyFile = 'mkdir -p "$HOME/.config/pve"; echo file-key > "$HOME/.config/pve/api-key"'
+        let home: string
 
-            it('should return success when PVE_API_KEY is non-empty', () => {
-                const api = sourceScript('./utils/pve.sh', {
-                    env: { ...process.env, PVE_API_KEY: 'any-value' }
-                })('has_pve_api_key')()
-                expect(api).toBeSuccessful()
-            })
+        beforeEach(() => { home = makeTestDir('pve-home') })
+        afterEach(() => rmSync(home, { recursive: true, force: true }))
 
-            it('should return failure when PVE_API_KEY is empty', () => {
-                const api = sourceScript('./utils/pve.sh', {
-                    env: { ...process.env, PVE_API_KEY: '' }
-                })('has_pve_api_key')()
-                expect(api).toFail()
-            })
+        it.each([
+            { guest: 'none', key: 'test-key', file: false, code: 0 },
+            { guest: 'none', key: '', file: false, code: 1 },
+            { guest: 'none', key: undefined, file: false, code: 1 },
+            // The key file is only for guests
+            { guest: 'none', key: undefined, file: true, code: 1 },
+            { guest: 'lxc', key: undefined, file: false, code: 1 },
+            { guest: 'lxc', key: undefined, file: true, code: 0 },
+            { guest: 'vm', key: '', file: true, code: 0 },
+        ] as const)('returns $code with guest=$guest, PVE_API_KEY=$key and a key file=$file', ({ guest, key, file, code }) => {
+            const result = runInShell('bash', `${file ? keyFile : ''}
+                ${guestKind(guest)}
+                has_pve_api_key`, { env: { HOME: home, ...(key === undefined ? {} : { PVE_API_KEY: key }) } })
 
-            it('should return failure when PVE_API_KEY is not set', () => {
-                // Create env without PVE_API_KEY
-                const envWithoutKey = { ...process.env }
-                delete envWithoutKey.PVE_API_KEY
-
-                const api = sourceScript('./utils/pve.sh', {
-                    env: envWithoutKey
-                })('has_pve_api_key')()
-                expect(api).toFail()
-            })
-        })
-
-        describe('behavior on non-container hosts', () => {
-            it('should return failure on normal host without API key', () => {
-                // On a normal (non-LXC, non-VM) host without env var
-                const envWithoutKey = { ...process.env }
-                delete envWithoutKey.PVE_API_KEY
-
-                const api = sourceScript('./utils/pve.sh', {
-                    env: envWithoutKey
-                })('has_pve_api_key')()
-                // Should fail because: no env var, not in LXC/VM
-                expect(api).toFail()
-            })
+            expect(result.code, result.stderr).toBe(code)
         })
     })
 
     describe('is_pve_container()', () => {
-        describe('on non-container hosts', () => {
-            it('should return failure when not in LXC or VM', () => {
-                // On a standard macOS/Linux host (not a container)
-                const api = sourceScript('./utils/pve.sh', {
-                    env: { ...process.env, PVE_API_KEY: 'test-key' }
-                })('is_pve_container')()
-                // Should fail because host is not an LXC or VM
-                expect(api).toFail()
-            })
+        it.each(shells)('should fail outside a guest even with an API key in %s', shell => {
+            const result = runInShell(shell, `${guestKind('none')}\nis_pve_container`, { env: { PVE_API_KEY: 'test-key' } })
+            expect(result.code).toBe(1)
+        })
 
-            it('should return failure even with API key when not in container', () => {
-                const api = sourceScript('./utils/pve.sh', {
-                    env: { ...process.env, PVE_API_KEY: 'any-key-value' }
-                })('is_pve_container')()
-                expect(api).toFail()
-            })
+        it.each(['lxc', 'vm'] as const)('should succeed in a guest (%s) with an API key', kind => {
+            const result = runInShell('bash', `${guestKind(kind)}\nis_pve_container`, { env: { PVE_API_KEY: 'test-key' } })
+            expect(result.code, result.stderr).toBe(0)
         })
     })
 
@@ -204,13 +182,15 @@ describe('Proxmox VE utilities - API Functions', () => {
     })
 
     describe('about_container()', () => {
-        describe('on non-container hosts', () => {
-            it('should return failure when not in LXC or VM', () => {
-                const api = sourceScript('./utils/pve.sh', {
-                    env: { ...process.env }
-                })('about_container')()
-                expect(api).toFail()
-            })
+        it('should fail outside a guest', () => {
+            const result = runInShell('bash', `${guestKind('none')}\nabout_container`)
+            expect(result).toMatchObject({ code: 1, stdout: '', stderr: '' })
+        })
+
+        it.each([['lxc', 'Proxmox LXC'], ['vm', 'Proxmox VM']] as const)('should describe a guest (%s)', (kind, text) => {
+            const result = runInShell('bash', `${guestKind(kind)}\nabout_container`)
+            expect(result.code).toBe(0)
+            expect(result.stderr).toContain(text)
         })
     })
 

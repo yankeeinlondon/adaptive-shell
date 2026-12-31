@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, existsSync, writeFileSync, readFileSync
 import { delimiter, join } from 'path'
 import { tmpdir } from 'os'
 import { execSync } from 'child_process'
-import { sourceScript, bashExitCode, runInShell, runInBothShells, isCommandAvailable, isShellAvailable } from "../helpers"
+import { sourceScript, bashExitCode, runInShell, runInBothShells, isCommandAvailable, isShellAvailable, makeTestDir } from "../helpers"
 
 /** Project root for absolute path references */
 const PROJECT_ROOT = process.cwd()
@@ -46,15 +46,7 @@ function runInTestDir(shell: 'bash' | 'zsh', testDir: string, script: string) {
 }
 
 describe('detection utilities', () => {
-  const testDir = join(process.cwd(), 'tests', '.tmp-detection-test')
-
-  beforeAll(() => {
-    // Clean up from previous runs and create test directory
-    if (existsSync(testDir)) {
-      rmSync(testDir, { recursive: true, force: true })
-    }
-    mkdirSync(testDir, { recursive: true })
-  })
+  const testDir = makeTestDir('detection')
 
   afterAll(() => {
     // Clean up test directory once at the end
@@ -410,6 +402,11 @@ describe('detection utilities', () => {
       }
     })
 
+    // The home directory belongs to this test file, see tests/setup.ts
+    const fakeUv = join(process.env.HOME!, '.local', 'bin', 'uv')
+    beforeAll(() => writeFileSync(fakeUv, '#!/bin/sh\n', { mode: 0o755 }))
+    afterAll(() => rmSync(fakeUv, { force: true }))
+
     // This test specifically checks the uv scenario
     it('should find uv when PATH includes ~/.local/bin (zsh specific)', function() {
       if (!zshAvailable) {
@@ -423,21 +420,13 @@ describe('detection utilities', () => {
         has_command uv && echo "FOUND" || echo "NOT_FOUND"
       `)
 
-      // If uv is installed in ~/.local/bin, this should find it
-      if (existsSync(join(process.env.HOME || '', '.local/bin/uv'))) {
-        expect(result.code).toBe(0)
-        expect(result.stdout).toContain('FOUND')
-      }
+      expect(result.code).toBe(0)
+      expect(result.stdout).toBe('FOUND')
     })
 
     // Simulate full adaptive.sh initialization to catch ordering issues
     it('should NOT create wrapper when uv IS installed (full init simulation)', function() {
       if (!zshAvailable) {
-        return
-      }
-
-      // Only run if uv is actually installed
-      if (!existsSync(join(process.env.HOME || '', '.local/bin/uv'))) {
         return
       }
 
@@ -474,6 +463,9 @@ describe('detection utilities', () => {
 
         # Source only detection.sh and user-functions.sh
         source ./utils/detection.sh
+        # The host may have uv in a system directory
+        functions[real_has_command]=$functions[has_command]
+        has_command() { [[ "$1" != uv ]] && real_has_command "$1"; }
         source ./user-functions.sh 2>/dev/null
 
         # Check if uv wrapper was created
@@ -500,7 +492,6 @@ describe('detection utilities', () => {
       const result = runInShell('zsh', `
         export PATH="/usr/bin:/bin:/test/initial"
 
-        cd /Users/ken/config/sh
         source ./utils/logging.sh
         source ./utils.sh
         source ./reports/paths.sh
@@ -633,7 +624,7 @@ describe('detection utilities', () => {
 
   describe('is_git_repo()', () => {
     // Use /tmp for non-git tests to ensure we're outside any git repo
-    const tmpNonGitDir = `/tmp/detection-test-${Date.now()}`
+    const tmpNonGitDir = makeTestDir('detection-test')
     // Lazy init: create git repo once, reuse for multiple tests
     let cachedGitDir: string | null = null
     let cachedGitSubdir: string | null = null
@@ -683,7 +674,7 @@ describe('detection utilities', () => {
 
   describe('repo_root()', () => {
     // Use /tmp for non-git tests to ensure we're outside any git repo
-    const tmpNonGitDir = `/tmp/repo-root-test-${Date.now()}`
+    const tmpNonGitDir = makeTestDir('repo-root-test')
     let cachedRepoRoot: string | null = null
     let cachedRepoSubdir: string | null = null
 
@@ -802,7 +793,7 @@ describe('detection utilities', () => {
 
     it('should return error for non-git directory', () => {
       // Use /tmp to ensure we're outside any git repo
-      const tmpNonGitDir = `/tmp/dirty-test-nongit-${Date.now()}`
+      const tmpNonGitDir = makeTestDir('dirty-test-nongit')
       mkdirSync(tmpNonGitDir, { recursive: true })
 
       try {
@@ -885,7 +876,7 @@ describe('detection utilities', () => {
 
     it('should return 1 for non-git directory without workspace config', () => {
       // Use /tmp to ensure we're outside any git repo
-      const tmpPlainDir = `/tmp/monorepo-plain-${Date.now()}`
+      const tmpPlainDir = makeTestDir('monorepo-plain')
       mkdirSync(tmpPlainDir, { recursive: true })
 
       try {
@@ -927,7 +918,7 @@ describe('detection utilities', () => {
 
     it('should return 1 when no package.json exists', () => {
       // Use /tmp to ensure we're outside any git repo
-      const tmpEmptyDir = `/tmp/pkgjson-empty-${Date.now()}`
+      const tmpEmptyDir = makeTestDir('pkgjson-empty')
       mkdirSync(tmpEmptyDir, { recursive: true })
 
       try {
@@ -940,7 +931,7 @@ describe('detection utilities', () => {
 
     it('should return 1 for non-git directory without package.json', () => {
       // Use /tmp to ensure we're outside any git repo
-      const tmpPlainDir = `/tmp/pkgjson-plain-${Date.now()}`
+      const tmpPlainDir = makeTestDir('pkgjson-plain')
       mkdirSync(tmpPlainDir, { recursive: true })
 
       try {
@@ -989,7 +980,7 @@ describe('detection utilities', () => {
 
     it('should return 1 for directories without .ts files', () => {
       // Use /tmp to ensure we're outside any git repo
-      const tmpNoTsDir = `/tmp/ts-nots-${Date.now()}`
+      const tmpNoTsDir = makeTestDir('ts-nots')
       mkdirSync(tmpNoTsDir, { recursive: true })
       writeFileSync(join(tmpNoTsDir, 'index.js'), 'const x = 1;')
 
@@ -1003,7 +994,7 @@ describe('detection utilities', () => {
 
     it('should return 1 for empty directory', () => {
       // Use /tmp to ensure we're outside any git repo
-      const tmpEmptyDir = `/tmp/ts-empty-${Date.now()}`
+      const tmpEmptyDir = makeTestDir('ts-empty')
       mkdirSync(tmpEmptyDir, { recursive: true })
 
       try {
@@ -1050,7 +1041,7 @@ describe('detection utilities', () => {
 
     it('should return 1 when no JS/TS indicators exist', () => {
       // Use /tmp to ensure we're outside any git repo
-      const tmpEmptyDir = `/tmp/js-empty-${Date.now()}`
+      const tmpEmptyDir = makeTestDir('js-empty')
       mkdirSync(tmpEmptyDir, { recursive: true })
       writeFileSync(join(tmpEmptyDir, 'readme.txt'), 'just a text file')
 
@@ -1084,7 +1075,7 @@ describe('detection utilities', () => {
 
     it('should return 1 when no Rust indicators exist', () => {
       // Use /tmp to ensure we're outside any git repo
-      const tmpEmptyDir = `/tmp/rust-empty-${Date.now()}`
+      const tmpEmptyDir = makeTestDir('rust-empty')
       mkdirSync(tmpEmptyDir, { recursive: true })
       writeFileSync(join(tmpEmptyDir, 'readme.txt'), 'just a text file')
 
@@ -1098,7 +1089,7 @@ describe('detection utilities', () => {
 
     it('should not produce errors (exit code 0 or 1 only)', () => {
       // Use /tmp to ensure we're outside any git repo
-      const tmpEmptyDir = `/tmp/rust-errorcheck-${Date.now()}`
+      const tmpEmptyDir = makeTestDir('rust-errorcheck')
       mkdirSync(tmpEmptyDir, { recursive: true })
 
       try {
@@ -1114,7 +1105,7 @@ describe('detection utilities', () => {
     // Note: looks_like_python_project() checks repo root if in a git repo,
     // so we need to use /tmp to test detection of Python projects properly
     it('should return 0 when pyproject.toml exists', () => {
-      const tmpPyDir = `/tmp/python-pyproject-${Date.now()}`
+      const tmpPyDir = makeTestDir('python-pyproject')
       mkdirSync(tmpPyDir, { recursive: true })
       writeFileSync(join(tmpPyDir, 'pyproject.toml'), '[project]\nname = "test"')
 
@@ -1127,7 +1118,7 @@ describe('detection utilities', () => {
     })
 
     it('should return 0 when requirements.txt exists', () => {
-      const tmpPyDir = `/tmp/python-requirements-${Date.now()}`
+      const tmpPyDir = makeTestDir('python-requirements')
       mkdirSync(tmpPyDir, { recursive: true })
       writeFileSync(join(tmpPyDir, 'requirements.txt'), 'requests==2.28.0')
 
@@ -1140,7 +1131,7 @@ describe('detection utilities', () => {
     })
 
     it('should return 0 when .py files exist', () => {
-      const tmpPyDir = `/tmp/python-files-${Date.now()}`
+      const tmpPyDir = makeTestDir('python-files')
       mkdirSync(tmpPyDir, { recursive: true })
       writeFileSync(join(tmpPyDir, 'main.py'), 'print("hello")')
 
@@ -1154,7 +1145,7 @@ describe('detection utilities', () => {
 
     it('should return 1 when no Python indicators exist', () => {
       // Use /tmp to ensure we're outside any git repo
-      const tmpEmptyDir = `/tmp/python-empty-${Date.now()}`
+      const tmpEmptyDir = makeTestDir('python-empty')
       mkdirSync(tmpEmptyDir, { recursive: true })
       writeFileSync(join(tmpEmptyDir, 'readme.txt'), 'just a text file')
 
@@ -1168,7 +1159,7 @@ describe('detection utilities', () => {
 
     it('should not produce errors (exit code 0 or 1 only)', () => {
       // Use /tmp to ensure we're outside any git repo
-      const tmpEmptyDir = `/tmp/python-errorcheck-${Date.now()}`
+      const tmpEmptyDir = makeTestDir('python-errorcheck')
       mkdirSync(tmpEmptyDir, { recursive: true })
 
       try {
@@ -1219,7 +1210,7 @@ describe('detection utilities', () => {
     })
 
     it('should return 1 when no package.json exists', () => {
-      const tmpNoPackage = `/tmp/script-no-package-${Date.now()}`
+      const tmpNoPackage = makeTestDir('script-no-package')
       mkdirSync(tmpNoPackage, { recursive: true })
 
       try {
@@ -1240,7 +1231,7 @@ describe('detection utilities', () => {
     })
 
     it('should return 1 when package.json exists but has no scripts section', () => {
-      const tmpNoScripts = `/tmp/script-no-scripts-${Date.now()}`
+      const tmpNoScripts = makeTestDir('script-no-scripts')
       mkdirSync(tmpNoScripts, { recursive: true })
       writeFileSync(join(tmpNoScripts, 'package.json'), JSON.stringify({
         name: "test-project",
@@ -1369,7 +1360,7 @@ describe('detection utilities', () => {
     })
 
     it('should return 1 when no package.json exists', () => {
-      const tmpNoPackage = `/tmp/inject-no-package-${Date.now()}`
+      const tmpNoPackage = makeTestDir('inject-no-package')
       mkdirSync(tmpNoPackage, { recursive: true })
 
       try {

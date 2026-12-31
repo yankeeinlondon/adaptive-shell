@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { mkdirSync, rmSync, existsSync, writeFileSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { execSync } from 'child_process'
-import { isCommandAvailable, runInShell } from "../../helpers"
+import { isCommandAvailable, runInShell, makeTestDir } from "../../helpers"
 
 /** Project root for absolute path references */
 const PROJECT_ROOT = process.cwd()
@@ -39,15 +39,7 @@ function runInTestDir(shell: 'bash' | 'zsh', testDir: string, script: string) {
 }
 
 describe("install_js_linter_config()", () => {
-  const testDir = join(process.cwd(), 'tests', '.tmp-install-js-linter-config-test')
-
-  beforeAll(() => {
-    // Clean up from previous runs and create test directory
-    if (existsSync(testDir)) {
-      rmSync(testDir, { recursive: true, force: true })
-    }
-    mkdirSync(testDir, { recursive: true })
-  })
+  const testDir = makeTestDir('install-js-linter-config')
 
   afterAll(() => {
     // Clean up test directory once at the end
