@@ -3437,7 +3437,7 @@ function _pq_ssh_authorized_key_owners() {
                 flags = flag[owner]
                 if (kind != "weak" && weak[owner] != "") flags = flags (flags == "" ? "" : ",") "older"
                 types = kind == "weak" ? weak[owner] : strong[owner]
-                printf "%s\t%s\t%s\t%s\n", owner, types, kind, flags == "" ? "-" : flags
+                printf "%s\t%s\t%s\t%s\n", owner, types, kind, (flags == "" ? "-" : flags)
             }
             for (k = 1; k <= c; k++) printf "%s\t-\tca\t-\n", cas[k]
         }
