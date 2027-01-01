@@ -3522,6 +3522,16 @@ function bootstrap_step_rex() {
         _ssh_note "skipped: this is not a Rex session"
         return 0
     fi
+    local node="" name
+    if node="$(_rex_running_tailscale_name)"; then
+        _ssh_note "the Rex server is on the tailnet as ${node}"
+        node="${node%%.*}"
+    elif [ "$?" = 1 ]; then
+        _ssh_note "the Rex server is not on the tailnet"
+    elif runs_rex_server || { is_mac && rex_installed; }; then
+        _ssh_note "the Rex server's tailnet status is unknown"
+    fi
+
     # The app can run while `rex` is not on PATH
     if is_mac && { rex_installed || runs_rex_server; }; then
         _bootstrap_report_rex_mac
@@ -3532,7 +3542,6 @@ function bootstrap_step_rex() {
         return 0
     fi
 
-    local node="" name
     if ! runs_rex_server; then
         _ssh_warn "this is a Rex session, but the host does not run the Rex server"
         if is_nixos; then
@@ -3559,11 +3568,7 @@ function bootstrap_step_rex() {
         return 0
     fi
     confirm "Start the Rex server with the machine?" || return 0
-    if runs_rex_server_with_tailscale; then
-        # Keep the name the node already has
-        node="$(_rex_tailscale_name "$(_rex_service)")"
-        node="${node%%.*}"
-    elif [ -d "${XDG_STATE_HOME:-${HOME}/.local/state}/rex/tsnet" ]; then
+    if [ -z "${node}" ] && [ -d "${XDG_STATE_HOME:-${HOME}/.local/state}/rex/tsnet" ]; then
         # Tailscale was on before, and went off when the server last stopped
         name="$(_rex_node_name)"
         ! confirm "Turn its Tailscale node back on as ${name}?" || node="${name}"

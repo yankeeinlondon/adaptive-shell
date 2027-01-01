@@ -185,14 +185,15 @@ function _rex_command_has_tailscale() {
 # _rex_tailscale_name [service]
 #
 # Prints the tailnet DNS name of the running Rex server. Returns 1 when the
-# server is not connected to a tailnet.
+# server is not connected to a tailnet and 2 when status is unavailable.
 function _rex_tailscale_name() {
     local dns_name
     if [ "${1:-}" = "system" ] || [ "${1:-}" = "openrc" ]; then
-        dns_name="$(rex -S unix:///run/rex/server.sock server status --json --autostart=false 2> /dev/null < /dev/null)"
+        dns_name="$(rex -S unix:///run/rex/server.sock server status --json --autostart=false 2> /dev/null < /dev/null)" || return 2
     else
-        dns_name="$(rex server status --json --autostart=false 2> /dev/null < /dev/null)"
+        dns_name="$(rex server status --json --autostart=false 2> /dev/null < /dev/null)" || return 2
     fi
+    [ -n "${dns_name}" ] || return 2
     dns_name="$(printf '%s' "${dns_name}" | tr -d '\r\n' |
         sed -n 's/.*"tailscale": *{ *"state": *"running"[^{}]*"dns_name": *"\([^"]*\)".*/\1/p')"
     [ -n "${dns_name}" ] && printf '%s\n' "${dns_name%.}"
@@ -219,15 +220,22 @@ function runs_rex_server() {
 # Returns true when this host runs the Rex server as a service and that server
 # is now connected to a tailnet with its own node.
 function runs_rex_server_with_tailscale() {
+    _rex_running_tailscale_name > /dev/null || return 1
+}
+
+# _rex_running_tailscale_name
+#
+# Like _rex_tailscale_name, but only query a running service to avoid socket activation.
+function _rex_running_tailscale_name() {
     local service
-    service="$(_rex_service)" || return 1
-    rex_installed || return 1
+    service="$(_rex_service)" || return 2
+    rex_installed || return 2
     # Asking for the status would start a server that waits on its socket
     case "${service}" in
-        user) _rex_user_systemctl -q is-active rex.service || return 1 ;;
-        system) systemctl -q is-active rex.service 2> /dev/null || return 1 ;;
+        user) _rex_user_systemctl -q is-active rex.service || return 2 ;;
+        system) systemctl -q is-active rex.service 2> /dev/null || return 2 ;;
     esac
-    _rex_tailscale_name "${service}" > /dev/null
+    _rex_tailscale_name "${service}"
 }
 
 # rex_server_starts_with_machine

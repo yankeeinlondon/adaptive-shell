@@ -154,9 +154,14 @@ describe('bootstrap_step_rex()', () => {
     expect(result.stderr).toContain('not a Rex session')
   })
 
-  it('does not ask when the server already starts with the machine', () => {
-    const result = runRexStep('USER_ENABLED=rex.service LINGER=yes')
+  it.each([
+    ['ACTIVE=rex.service NODE=box EXEC="rex server run --tailscale"', 'is on the tailnet as box.example.ts.net'],
+    ['ACTIVE=rex.service', 'is not on the tailnet'],
+    ['', "'s tailnet status is unknown"]
+  ])('reports tailnet status without prompting for a boot service with %s', (setup, message) => {
+    const result = runRexStep(`USER_ENABLED=rex.service LINGER=yes ${setup}`)
 
+    expect(result.stderr).toContain(message)
     expect(result.calls).toEqual([])
     expect(result.stdout).not.toContain('ASKED')
   })
