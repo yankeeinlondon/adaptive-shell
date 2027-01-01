@@ -56,6 +56,37 @@ function logc() {
     fi
 }
 
+# log_report <text>
+#
+# Logs a line of a report like `logc`, wrapped with `wrap_text` to at most 80
+# columns. Wrapped lines keep the indent of the text, and align with the text
+# after a leading `- ` or dim bullet.
+function log_report() {
+    # shellcheck source="./text.sh"
+    source "${UTILS}/text.sh"
+
+    local text="${*}" lead="" indent first hanging
+    local -r bullet="{{DIM}}•{{RESET}} "
+    while [[ "${text}" == '\n'* ]]; do
+        lead="${lead}\\n"
+        text="${text#??}"
+    done
+    indent="${text%%[! ]*}"
+    text="${text#"${indent}"}"
+    first="${indent}"
+    hanging="${indent}"
+    if [[ "${text}" == "- "* ]]; then
+        first="${indent}- "
+        hanging="${indent}  "
+        text="${text#??}"
+    elif [[ "${text}" == "${bullet}"* ]]; then
+        first="${indent}${bullet}"
+        hanging="${indent}  "
+        text="${text#"${bullet}"}"
+    fi
+    logc "${lead}$(wrap_text --max 80 --keep-words --first "${first}" --next "${hanging}" -- "${text}")"
+}
+
 # hr()
 #
 # Creates a horizontal rule across width of the console

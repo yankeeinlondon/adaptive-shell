@@ -26,10 +26,15 @@ source "${UTILS}/logging.sh"
 # When there is no terminal to ask (non-interactive shell, cron, an
 # editor capturing the environment) this answers NO without blocking
 # rather than waiting forever on a prompt nobody can see.
+#
+# ## Environment Variables
+#
+# - `REPORT_PROMPT_INDENT` -- when set, wraps the question like a report line,
+#   indented by this many spaces
 function confirm() {
     local -r question="${1:?confirm() missing question}"
     local -r default="${2:-y}"
-    local response
+    local response prompt indent
 
     # shellcheck source="./text.sh"
     source "${UTILS}/text.sh"
@@ -41,10 +46,15 @@ function confirm() {
     # shell appears to hang, then "Install now? (Y/n)" gets eval'd as
     # shell code.
     if [[ $(lc "$default") == "y" ]]; then
-        printf "%s (Y/n) " "$question" >&2
+        prompt="${question} (Y/n)"
     else
-        printf "%s (y/N) " "$question" >&2
+        prompt="${question} (y/N)"
     fi
+    if [[ -n "${REPORT_PROMPT_INDENT:-}" ]]; then
+        indent="$(printf '%*s' "${REPORT_PROMPT_INDENT}" '')"
+        prompt="$(wrap_text --max 80 --keep-words --first "${indent}" --next "${indent}" -- "${prompt}")"
+    fi
+    printf "%s " "${prompt}" >&2
 
     # Read input without -p (compatible with all shells). Read stdin
     # first -- that is the terminal during shell startup, and a piped

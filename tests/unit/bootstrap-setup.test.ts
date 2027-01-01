@@ -3,7 +3,7 @@ import { spawnSync } from 'child_process'
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { REPO_ROOT, runBootstrap, bootstrapSummary } from '../helpers/bootstrap'
+import { REPO_ROOT, runBootstrap, bootstrapSummary, unwrapped } from '../helpers/bootstrap'
 
 describe('bootstrap.sh', () => {
   describe('JavaScript setup', () => {
@@ -159,8 +159,8 @@ _bootstrap_exec() {
         const plain = result.stderr.replace(/\x1b\[[0-9;]*m/g, '')
         expect(result.code).toBe(1)
         expect(bootstrapSummary(plain).failed).toEqual(["JavaScript: couldn't install Node.js 24"])
-        expect(plain).toContain('bin/node is not Node.js 24')
-        expect(plain).not.toContain('comes before')
+        expect(unwrapped(plain)).toContain('bin/node is not Node.js 24')
+        expect(unwrapped(plain)).not.toContain('comes before')
       })
 
       it('records a follow-up when an older node hides the new Node.js 24', () => {
@@ -180,7 +180,7 @@ ${runJavaScriptStep}`
         expect(bootstrapSummary(plain).changed).toEqual(['JavaScript: installed Node.js 24'])
         expect(bootstrapSummary(plain).failed).toEqual([])
         expect(bootstrapSummary(plain).next).toEqual([expect.stringMatching(/^JavaScript: put \S+\/bin before \S+ in PATH to use Node\.js 24$/)])
-        expect(plain).toContain('comes before')
+        expect(unwrapped(plain)).toContain('comes before')
         expect(result.code).toBe(0)
       })
 
@@ -952,7 +952,7 @@ grep -c '>>> adaptive-shell >>>' "$HOME/.zshrc"`
         })
 
         expect(result.stdout.trim().split('\n')).toEqual(['export EDITOR=nvim', '1'])
-        expect(result.stderr).toContain('left unchanged')
+        expect(unwrapped(result.stderr)).toContain('left unchanged')
       })
 
       it('leaves a .zshrc that already sources adaptive.sh alone', () => {

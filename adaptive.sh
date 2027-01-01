@@ -109,17 +109,17 @@ function _adaptive_prompt_edit() {
         return
     fi
 
-    logc "\n{{BOLD}}14. Prompt editing{{RESET}}"
+    log_report "\n{{BOLD}}14. Prompt editing{{RESET}}"
     if [[ "$-" != *i* ]]; then
-        logc "    - skipped because prompt editing requires an interactive shell"
+        log_report "    - skipped because prompt editing requires an interactive shell"
         return 0
     fi
     if has_function edit_prompt; then
-        logc "    - {{BOLD}}edit_prompt{{RESET}} is already loaded"
+        log_report "    - {{BOLD}}edit_prompt{{RESET}} is already loaded"
         return 0
     fi
     if has_command zoxide; then
-        logc "    - skipped the prompt editing offer because {{BOLD}}zoxide{{RESET}} is installed"
+        log_report "    - skipped the prompt editing offer because {{BOLD}}zoxide{{RESET}} is installed"
         return 0
     fi
 
@@ -129,21 +129,21 @@ function _adaptive_prompt_edit() {
             question="Enable Ctrl+X Ctrl+E to edit and run the current command (Bash 3)?"
         fi
         source "${ADAPTIVE_SHELL}/utils/interactive.sh" || return
-        if ! confirm "${question}"; then
-            logc "    - prompt editing is disabled"
+        if ! REPORT_PROMPT_INDENT=4 confirm "${question}"; then
+            log_report "    - prompt editing is disabled"
             return 0
         fi
     fi
 
     if ! source "${ADAPTIVE_SHELL}/utils/prompt-edit.sh"; then
-        logc "    - {{RED}}could not enable prompt editing{{RESET}}"
+        log_report "    - {{RED}}could not enable prompt editing{{RESET}}"
         return 1
     fi
     if ! touch "${preference}"; then
-        logc "    - enabled prompt editing for this shell. Could not save the preference"
+        log_report "    - enabled prompt editing for this shell. Could not save the preference"
         return 1
     fi
-    logc "    - enabled {{BOLD}}Ctrl+X, then Ctrl+E{{RESET}} for this and future interactive shells"
+    log_report "    - enabled {{BOLD}}Ctrl+X, then Ctrl+E{{RESET}} for this and future interactive shells"
 }
 
 # _adaptive_report_cmd_e
@@ -152,13 +152,13 @@ function _adaptive_prompt_edit() {
 function _adaptive_report_cmd_e() {
     local binding
     if [[ "$-" != *i* ]]; then
-        logc "    - Cmd+E requires an interactive shell"
+        log_report "    - Cmd+E requires an interactive shell"
         return 0
     elif [[ -n "${ZSH_VERSION:-}" ]]; then
         binding="$(bindkey '^X^E' 2> /dev/null)" || binding=""
         case "${binding}" in
             *" edit_prompt"|*" edit-command-line")
-                logc "    - Cmd+E shell binding is ready. The terminal must send Ctrl+X, then Ctrl+E"
+                log_report "    - Cmd+E shell binding is ready. The terminal must send Ctrl+X, then Ctrl+E"
                 return 0
                 ;;
         esac
@@ -166,16 +166,16 @@ function _adaptive_report_cmd_e() {
         binding="$(bind -X 2> /dev/null)" || binding=""
         # Some Bash versions print a colon after the keys
         if [[ "${binding}" == *'"\C-x\C-e" "edit_prompt"'* || "${binding}" == *'"\C-x\C-e": "edit_prompt"'* ]]; then
-            logc "    - Cmd+E shell binding is ready. The terminal must send Ctrl+X, then Ctrl+E"
+            log_report "    - Cmd+E shell binding is ready. The terminal must send Ctrl+X, then Ctrl+E"
             return 0
         fi
         binding="$(bind -q edit-and-execute-command 2> /dev/null)" || binding=""
         if [[ "${binding}" == *'"\C-x\C-e"'* ]]; then
-            logc "    - Cmd+E uses Bash's edit-and-execute binding when the terminal sends Ctrl+X, then Ctrl+E"
+            log_report "    - Cmd+E uses Bash's edit-and-execute binding when the terminal sends Ctrl+X, then Ctrl+E"
             return 0
         fi
     fi
-    logc "    - Cmd+E needs a command-line editor bound to Ctrl+X, then Ctrl+E in this shell"
+    log_report "    - Cmd+E needs a command-line editor bound to Ctrl+X, then Ctrl+E in this shell"
 }
 
 # adaptive_bootstrap [--first-run]

@@ -178,6 +178,11 @@ echo "TODO: \${BOOTSTRAP_TODO[*]:-}"`
   })
 }
 
+/** Removes colors and joins wrapped lines, so a test can look for a phrase. */
+export function unwrapped(output: string): string {
+  return output.replace(/\x1b\[[0-9;]*m/g, '').replace(/\n +/g, ' ')
+}
+
 export interface BootstrapSummary {
   changed: string[]
   failed: string[]

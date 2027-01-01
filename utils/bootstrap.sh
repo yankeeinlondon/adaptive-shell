@@ -66,6 +66,9 @@ BOOTSTRAP_CORE_UTILS=(curl git wget fzf gh eza dust jq fx rg)
 # The AI agent CLIs offered by the bootstrap, in install order.
 BOOTSTRAP_AI_AGENTS=(claude codex opencode agy pi)
 
+# Indents and wraps the questions `confirm` asks, like the report around them.
+REPORT_PROMPT_INDENT=4
+
 # Outcome tracking for the end-of-run summary.
 BOOTSTRAP_INSTALLED=()
 BOOTSTRAP_FAILED=()
@@ -150,6 +153,30 @@ function _bootstrap_exec() {
     "$@"
 }
 
+# _bootstrap_output <cmd> [args...]
+#
+# Runs a quick command and prints its output, stderr included, as dim text
+# wrapped and indented under the current step. The output appears once the
+# command ends, so do not use this for a command that prompts, shows progress
+# or prints a link to open while it waits. It goes through a file because a
+# server that the command starts could hold a pipe open.
+function _bootstrap_output() {
+    local output_file output_line rc=0
+    output_file="$(mktemp "${TMPDIR:-/tmp}/adaptive-output.XXXXXX")" || {
+        "$@"
+        return
+    }
+    "$@" > "${output_file}" 2>&1 || rc=$?
+    while IFS= read -r output_line || [ -n "${output_line}" ]; do
+        output_line="${output_line%$'\r'}"
+        [ -n "${output_line}" ] || continue
+        # Not through `logc`, which would expand backslashes in the output
+        printf '\033[2m%s\033[0m\n' "$(_bootstrap_wrap "      " "        " "${output_line}")" >&2
+    done < "${output_file}"
+    rm -f "${output_file}"
+    return "${rc}"
+}
+
 # _bootstrap_privileged <cmd> [args...]
 #
 # Runs a command as root: directly when already root (or on Windows),
@@ -160,7 +187,7 @@ function _bootstrap_privileged() {
     elif has_command "sudo"; then
         _bootstrap_exec sudo "$@"
     else
-        logc "    - {{RED}}ERROR:{{RESET}} root access is needed for {{BOLD}}$1{{RESET}} but {{BOLD}}sudo{{RESET}} is not installed"
+        log_report "    - {{RED}}ERROR:{{RESET}} root access is needed for {{BOLD}}$1{{RESET}} but {{BOLD}}sudo{{RESET}} is not installed"
         return 1
     fi
 }
@@ -514,7 +541,7 @@ function pm_install() {
         scoop) _bootstrap_exec scoop install "${pkg}" ;;
         choco) _bootstrap_exec choco install -y "${pkg}" ;;
         *)
-            logc "    - {{RED}}ERROR:{{RESET}} unknown package manager {{BOLD}}${mgr}{{RESET}}"
+            log_report "    - {{RED}}ERROR:{{RESET}} unknown package manager {{BOLD}}${mgr}{{RESET}}"
             return 1
             ;;
     esac
@@ -551,7 +578,7 @@ function install_from_spec() {
     if [ -n "${mgr}" ]; then
         while IFS= read -r pkg; do
             [ -n "${pkg}" ] || continue
-            logc "    - installing {{BOLD}}{{BLUE}}${label}{{RESET}} {{DIM}}(${mgr}: ${pkg}){{RESET}}"
+            log_report "    - installing {{BOLD}}{{BLUE}}${label}{{RESET}} {{DIM}}(${mgr}: ${pkg}){{RESET}}"
             if pm_install "${mgr}" "${pkg}" < /dev/null; then
                 return 0
             fi
@@ -561,7 +588,7 @@ function install_from_spec() {
     while IFS= read -r pkg; do
         [ -n "${pkg}" ] || continue
         if has_command "cargo"; then
-            logc "    - installing {{BOLD}}{{BLUE}}${label}{{RESET}} {{DIM}}(cargo: ${pkg}){{RESET}}"
+            log_report "    - installing {{BOLD}}{{BLUE}}${label}{{RESET}} {{DIM}}(cargo: ${pkg}){{RESET}}"
             if cargo_install "${pkg}" < /dev/null; then
                 return 0
             fi
@@ -578,7 +605,7 @@ function install_homebrew() {
     if has_command "brew"; then
         return 0
     fi
-    logc "    - installing {{BOLD}}{{BLUE}}Homebrew{{RESET}}"
+    log_report "    - installing {{BOLD}}{{BLUE}}Homebrew{{RESET}}"
     _run_remote_script "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh" bash || return 1
     local prefix
     for prefix in /opt/homebrew /usr/local; do
@@ -603,14 +630,14 @@ function install_build_tools_for_host() {
     fi
 
     if is_mac; then
-        logc "    - requesting the {{BOLD}}{{BLUE}}Xcode Command Line Tools{{RESET}}"
-        logc "      {{DIM}}a macOS dialog will open; finish it, then open a new shell{{RESET}}"
+        log_report "    - requesting the {{BOLD}}{{BLUE}}Xcode Command Line Tools{{RESET}}"
+        log_report "      {{DIM}}a macOS dialog will open; finish it, then open a new shell{{RESET}}"
         _bootstrap_exec xcode-select --install
         return $?
     fi
 
     if is_windows; then
-        logc "    - installing the {{BOLD}}{{BLUE}}MSVC Build Tools{{RESET}} {{DIM}}(a large download){{RESET}}"
+        log_report "    - installing the {{BOLD}}{{BLUE}}MSVC Build Tools{{RESET}} {{DIM}}(a large download){{RESET}}"
         _bootstrap_exec winget install --exact --id Microsoft.VisualStudio.2022.BuildTools --silent \
             --accept-source-agreements --accept-package-agreements --disable-interactivity \
             --override "--wait --quiet --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
@@ -619,7 +646,7 @@ function install_build_tools_for_host() {
 
     local mgr
     mgr="$(host_pkg_manager)" || mgr=""
-    logc "    - installing {{BOLD}}{{BLUE}}build tools{{RESET}} {{DIM}}(${mgr:-unknown}){{RESET}}"
+    log_report "    - installing {{BOLD}}{{BLUE}}build tools{{RESET}} {{DIM}}(${mgr:-unknown}){{RESET}}"
 
     case "${mgr}" in
         apt) pm_install apt build-essential && pm_install apt pkg-config ;;
@@ -641,7 +668,7 @@ function install_build_tools_for_host() {
         zypper) _bootstrap_privileged zypper --non-interactive install -t pattern devel_basis ;;
         nix) nix_install gcc && nix_install gnumake && nix_install pkg-config ;;
         *)
-            logc "    - {{RED}}ERROR:{{RESET}} no known way to install build tools on this host"
+            log_report "    - {{RED}}ERROR:{{RESET}} no known way to install build tools on this host"
             return 1
             ;;
     esac
@@ -671,7 +698,7 @@ function _install_fx_release() (
         *) return 1 ;;
     esac
 
-    logc "    - installing {{BOLD}}{{BLUE}}fx{{RESET}} {{DIM}}(upstream binary){{RESET}}"
+    log_report "    - installing {{BOLD}}{{BLUE}}fx{{RESET}} {{DIM}}(upstream binary){{RESET}}"
     _bootstrap_exec mkdir -p "${bin_dir}" || return 1
     tmp="$(mktemp "${bin_dir}/.fx.XXXXXX")" || return 1
     trap 'rm -f "${tmp}"' EXIT
@@ -723,7 +750,7 @@ function install_core_utils() {
     fi
 
     if is_mac && ! has_command "brew" && ! has_command "port"; then
-        logc "    - the core utilities are installed with {{BOLD}}Homebrew{{RESET}}, which is not installed"
+        log_report "    - the core utilities are installed with {{BOLD}}Homebrew{{RESET}}, which is not installed"
         if confirm "Install Homebrew now?"; then
             install_homebrew || BOOTSTRAP_FAILED+=("Homebrew")
         fi
@@ -734,7 +761,7 @@ function install_core_utils() {
         if install_core_util "${tool}"; then
             BOOTSTRAP_INSTALLED+=("$(core_util_label "${tool}")")
         else
-            logc "    - {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}$(core_util_label "${tool}"){{RESET}}"
+            log_report "    - {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}$(core_util_label "${tool}"){{RESET}}"
             BOOTSTRAP_FAILED+=("$(core_util_label "${tool}")")
         fi
     done
@@ -769,7 +796,7 @@ function retry_core_utils_with_cargo() {
         # shellcheck disable=SC2046 # word-splitting the spec list is intended
         crate="$(spec_packages cargo $(core_util_spec "${tool}") | head -n 1)"
         [ -n "${crate}" ] || continue
-        logc "    - retrying {{BOLD}}{{BLUE}}${label}{{RESET}} with cargo"
+        log_report "    - retrying {{BOLD}}{{BLUE}}${label}{{RESET}} with cargo"
         if cargo_install "${crate}" < /dev/null && core_util_present "${tool}"; then
             BOOTSTRAP_INSTALLED+=("${label} (cargo)")
             _bootstrap_clear_failure "${label}"
@@ -792,14 +819,14 @@ function _run_remote_script() {
     shift 2
 
     if ! has_command "curl"; then
-        logc "    - {{RED}}ERROR:{{RESET}} {{BOLD}}curl{{RESET}} is needed to download ${url}"
+        log_report "    - {{RED}}ERROR:{{RESET}} {{BOLD}}curl{{RESET}} is needed to download ${url}"
         return 1
     fi
 
     local tmp rc
     tmp="$(mktemp "${TMPDIR:-/tmp}/adaptive-installer.XXXXXX")" || return 1
     if ! _bootstrap_exec curl --proto '=https' --tlsv1.2 -fsSL -o "${tmp}" "${url}"; then
-        logc "    - {{RED}}ERROR:{{RESET}} failed to download ${url}"
+        log_report "    - {{RED}}ERROR:{{RESET}} failed to download ${url}"
         rm -f "${tmp}"
         return 1
     fi
@@ -896,7 +923,7 @@ function upgrade_node_to_24() {
     _node_at_least 24 0 && return 0
     _node_24_shadowed && return 2
 
-    logc "    - upgrading {{BOLD}}{{BLUE}}Node.js{{RESET}} to version 24 {{DIM}}(n){{RESET}}"
+    log_report "    - upgrading {{BOLD}}{{BLUE}}Node.js{{RESET}} to version 24 {{DIM}}(n){{RESET}}"
     # n downloads Node.js with either of these
     if ! has_command "curl" && ! has_command "wget"; then
         install_core_util curl || return 1
@@ -918,7 +945,7 @@ function upgrade_node_to_24() {
 
     _node_at_least 24 0 && return 0
     _node_24_shadowed && return 2
-    logc "    - {{YELLOW}}WARN:{{RESET}} {{BOLD}}n{{RESET}} finished, but ${N_PREFIX:-/usr/local}/bin/node is not Node.js 24"
+    log_report "    - {{YELLOW}}WARN:{{RESET}} {{BOLD}}n{{RESET}} finished, but ${N_PREFIX:-/usr/local}/bin/node is not Node.js 24"
     return 1
 }
 
@@ -941,8 +968,8 @@ function _bootstrap_report_shadowed_node() {
     old_dir="$(type -P node 2> /dev/null)" || old_dir=""
     old_dir="${old_dir%/*}"
     [ -n "${old_dir}" ] || old_dir="the older node"
-    logc "    - {{BOLD}}Node.js 24{{RESET}} is installed in ${prefix_bin}"
-    logc "    - {{YELLOW}}WARN:{{RESET}} the older {{BOLD}}node{{RESET}} $(node --version 2> /dev/null) in ${old_dir} comes before ${prefix_bin} in PATH"
+    log_report "    - {{BOLD}}Node.js 24{{RESET}} is installed in ${prefix_bin}"
+    log_report "    - {{YELLOW}}WARN:{{RESET}} the older {{BOLD}}node{{RESET}} $(node --version 2> /dev/null) in ${old_dir} comes before ${prefix_bin} in PATH"
     BOOTSTRAP_TODO+=("put ${prefix_bin} {{ITALIC}}before{{NO_ITALIC}} ${old_dir} in PATH to use {{BOLD}}Node.js 24{{RESET}}")
 }
 
@@ -950,7 +977,7 @@ function _bootstrap_report_shadowed_node() {
 #
 # Installs Bun with its standalone installer or from nixpkgs on NixOS.
 function install_bun_for_host() {
-    logc "    - installing {{BOLD}}{{BLUE}}Bun{{RESET}}"
+    log_report "    - installing {{BOLD}}{{BLUE}}Bun{{RESET}}"
     if is_nixos; then
         nix_install bun || return 1
     elif is_windows; then
@@ -989,7 +1016,7 @@ function install_rust_toolchain() {
         return 0
     fi
 
-    logc "    - installing {{BOLD}}{{BLUE}}Rust{{RESET}} {{DIM}}(rustup, stable toolchain){{RESET}}"
+    log_report "    - installing {{BOLD}}{{BLUE}}Rust{{RESET}} {{DIM}}(rustup, stable toolchain){{RESET}}"
 
     if is_nixos; then
         nix_install rustup || return 1
@@ -1024,10 +1051,10 @@ function install_cargo_binstall() {
 
     if ! build_tools_present && ! is_windows; then
         if [ "${1:-}" = "--existing-build-tools" ]; then
-            logc "    - compiling {{BOLD}}cargo-binstall{{RESET}} requires the build tools"
+            log_report "    - compiling {{BOLD}}cargo-binstall{{RESET}} requires the build tools"
             return 1
         fi
-        logc "    - {{DIM}}compiling cargo-binstall needs a C toolchain; installing build tools first{{RESET}}"
+        log_report "    - {{DIM}}compiling cargo-binstall needs a C toolchain; installing build tools first{{RESET}}"
         install_build_tools_for_host || return 1
     fi
 
@@ -1035,9 +1062,9 @@ function install_cargo_binstall() {
         install_rust_toolchain --with-rustup || return 1
         has_command "rustup" || return 1
     fi
-    logc "    - updating stable Rust and Cargo"
+    log_report "    - updating stable Rust and Cargo"
     _bootstrap_exec rustup update stable --no-self-update < /dev/null || return 1
-    logc "    - installing {{BOLD}}{{BLUE}}cargo-binstall{{RESET}} with stable Cargo"
+    log_report "    - installing {{BOLD}}{{BLUE}}cargo-binstall{{RESET}} with stable Cargo"
     _bootstrap_exec rustup run stable cargo install --locked cargo-binstall < /dev/null || return 1
     _bootstrap_refresh_path
     has_command "cargo-binstall"
@@ -1087,7 +1114,7 @@ function _extract_neovim_archive() {
             _bootstrap_exec powershell.exe -NoProfile -NonInteractive -Command \
             'Expand-Archive -LiteralPath $env:ADAPTIVE_NVIM_ARCHIVE -DestinationPath $env:ADAPTIVE_NVIM_DESTINATION -ErrorAction Stop'
     else
-        logc "    - could not find an extractor for the Neovim archive"
+        log_report "    - could not find an extractor for the Neovim archive"
         return 1
     fi
 }
@@ -1114,7 +1141,7 @@ function _install_neovim_distribution() (
         case "$(uname -m)" in
             arm64|aarch64) arch=arm64 ;;
             x86_64|amd64) arch=x86_64 ;;
-            *) logc "    - no upstream Neovim archive for $(uname -m)"; return 1 ;;
+            *) log_report "    - no upstream Neovim archive for $(uname -m)"; return 1 ;;
         esac
 
         binary=nvim
@@ -1156,7 +1183,7 @@ function install_modern_neovim() {
     elif is_alpine && has_command "apk"; then
         pm_install apk neovim < /dev/null || return 1
     elif is_linux && has_command "curl"; then
-        logc "    - trying the Neovim build for older Linux libraries"
+        log_report "    - trying the Neovim build for older Linux libraries"
         _install_neovim_distribution neovim/neovim-releases || return 1
     else
         return 1
@@ -1165,7 +1192,7 @@ function install_modern_neovim() {
     _bootstrap_refresh_path
     local version
     version="$(neovim_version nvim)" && _neovim_version_is_modern "${version}" || return 1
-    logc "    - Neovim {{BOLD}}${version}{{RESET}} is on PATH"
+    log_report "    - Neovim {{BOLD}}${version}{{RESET}} is on PATH"
 }
 
 # tree_sitter_version <executable>
@@ -1221,7 +1248,7 @@ function _install_tree_sitter_release() (
         *) return 1 ;;
     esac
 
-    logc "    - installing {{BOLD}}{{BLUE}}Tree-sitter CLI{{RESET}} {{DIM}}(upstream binary){{RESET}}"
+    log_report "    - installing {{BOLD}}{{BLUE}}Tree-sitter CLI{{RESET}} {{DIM}}(upstream binary){{RESET}}"
     _bootstrap_exec mkdir -p "${bin_dir}" || return 1
     stage="$(mktemp -d "${bin_dir}/.release.XXXXXX")" || return 1
     trap 'rm -f -- "${stage}/download.gz" "${stage}/${binary}"; rmdir -- "${stage}"' EXIT
@@ -1250,7 +1277,7 @@ function install_tree_sitter_for_host() {
 
     _bootstrap_refresh_path
     version="$(tree_sitter_version tree-sitter)" && _tree_sitter_version_is_supported "${version}" || return 1
-    logc "    - Tree-sitter CLI {{BOLD}}${version}{{RESET}} is on PATH"
+    log_report "    - Tree-sitter CLI {{BOLD}}${version}{{RESET}} is on PATH"
 }
 
 # tree_hugger_present
@@ -1268,10 +1295,10 @@ function tree_hugger_present() {
 # Builds the tagged tree-hugger CLI release from the upstream Git repository.
 function install_tree_hugger() {
     if ! has_command "cargo"; then
-        logc "    - installing tree-hugger requires {{BOLD}}cargo{{RESET}} from the Rust step"
+        log_report "    - installing tree-hugger requires {{BOLD}}cargo{{RESET}} from the Rust step"
         return 1
     fi
-    logc "    - installing {{BOLD}}{{BLUE}}tree-hugger{{RESET}}"
+    log_report "    - installing {{BOLD}}{{BLUE}}tree-hugger{{RESET}}"
     _bootstrap_exec cargo install --locked --root "$(adaptive_editor_install_dir)/tree-hugger" \
         --git https://github.com/yankeeinlondon/rusty-biscuit --tag tree-hugger-cli-v0.1.0 \
         tree-hugger-cli < /dev/null || return 1
@@ -1379,7 +1406,7 @@ function install_ai_agent() {
         return 0
     fi
 
-    logc "    - installing {{BOLD}}{{BLUE}}$(ai_agent_label "${agent}"){{RESET}}"
+    log_report "    - installing {{BOLD}}{{BLUE}}$(ai_agent_label "${agent}"){{RESET}}"
 
     if is_nixos; then
         local nix_pkg
@@ -1390,12 +1417,11 @@ function install_ai_agent() {
         # The official installers download generic glibc binaries, which
         # NixOS can only run through nix-ld's loader.
         if ! _nixos_runs_generic_binaries; then
-            logc "  {{YELLOW}}$(ai_agent_label "${agent}"){{RESET}} is not in nixpkgs, and its installer ships a generic Linux binary"
-            logc "      that NixOS cannot run without nix-ld. Add {{BOLD}}programs.nix-ld.enable = true;{{RESET}} to"
-            logc "      configuration.nix, run {{BOLD}}nixos-rebuild switch{{RESET}}, then {{BOLD}}{{BLUE}}adaptive_bootstrap{{RESET}}."
+            log_report "    - {{YELLOW}}$(ai_agent_label "${agent}"){{RESET}} is not in nixpkgs, and its installer ships a generic Linux binary that NixOS cannot run without nix-ld"
+            log_report "      Add {{BOLD}}programs.nix-ld.enable = true;{{RESET}} to configuration.nix, run {{BOLD}}nixos-rebuild switch{{RESET}}, then {{BOLD}}{{BLUE}}adaptive_bootstrap{{RESET}}."
             return 1
         fi
-        logc "      {{DIM}}not available from nixpkgs; using the official installer (nix-ld is enabled){{RESET}}"
+        log_report "      {{DIM}}not available from nixpkgs; using the official installer (nix-ld is enabled){{RESET}}"
     fi
 
     local rc=0
@@ -1443,13 +1469,13 @@ function install_ai_agent() {
             # Pi's own installer asks questions on /dev/tty, where input
             # cannot be redirected, so only ever install it with npm.
             if ! has_command "npm" || ! _node_at_least 24 0; then
-                logc "      Pi needs {{BOLD}}Node.js 24{{RESET}} or newer and {{BOLD}}npm{{RESET}}. Run {{BOLD}}{{BLUE}}adaptive_bootstrap{{RESET}} again after installing them"
+                log_report "      Pi needs {{BOLD}}Node.js 24{{RESET}} or newer and {{BOLD}}npm{{RESET}}. Run {{BOLD}}{{BLUE}}adaptive_bootstrap{{RESET}} again after installing them"
                 return 1
             fi
             npm_install_global --ignore-scripts @earendil-works/pi-coding-agent || rc=$?
             ;;
         *)
-            logc "    - {{RED}}ERROR:{{RESET}} unknown AI agent {{BOLD}}${agent}{{RESET}}"
+            log_report "    - {{RED}}ERROR:{{RESET}} unknown AI agent {{BOLD}}${agent}{{RESET}}"
             return 1
             ;;
     esac
@@ -1457,7 +1483,7 @@ function install_ai_agent() {
     [ "${rc}" -eq 0 ] || return "${rc}"
     _bootstrap_refresh_path
     if ! has_command "${agent}"; then
-        logc "      {{DIM}}installer finished; {{BOLD}}${agent}{{RESET}}{{DIM}} will be on PATH in a new shell{{RESET}}"
+        log_report "      {{DIM}}installer finished; {{BOLD}}${agent}{{RESET}}{{DIM}} will be on PATH in a new shell{{RESET}}"
     fi
     return 0
 }
@@ -1480,7 +1506,7 @@ function install_ai_agents() {
         if install_ai_agent "${agent}"; then
             BOOTSTRAP_INSTALLED+=("$(ai_agent_label "${agent}")")
         else
-            logc "    - {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}$(ai_agent_label "${agent}"){{RESET}}"
+            log_report "    - {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}$(ai_agent_label "${agent}"){{RESET}}"
             BOOTSTRAP_FAILED+=("$(ai_agent_label "${agent}")")
         fi
     done
@@ -1707,7 +1733,7 @@ function _write_starship_identity() (
         _bootstrap_exec starship config right_format "${right_layout}" || return 1
     fi
     if [[ "$(cksum < "${config}")" != "${original}" ]]; then
-        logc "    - the Starship config changed during setup"
+        log_report "    - the Starship config changed during setup"
         return 1
     fi
     _bootstrap_exec mv -f "${staged}" "${config}"
@@ -1738,7 +1764,7 @@ hostname.detect_env_vars|[]'
         layout="$(STARSHIP_CONFIG="${config}" command starship print-config format | sed -n '/^format = /,$p')" || return 1
         layout="${layout#format = }"
         if [ -z "${layout}" ]; then
-            logc "    - {{RED}}could not read the Starship prompt format{{RESET}}"
+            log_report "    - {{RED}}could not read the Starship prompt format{{RESET}}"
             return 1
         fi
         right_layout="$(STARSHIP_CONFIG="${config}" command starship print-config right_format | sed -n '/^right_format = /,$p')" || return 1
@@ -1766,7 +1792,7 @@ hostname.detect_env_vars|[]'
         if [[ -z "${updated_layout}" && -z "${updated_right}" ]] &&
             styles="$(_starship_identity_style "${config}" "${modules}")"; then
             if [[ "${styles}" == styled ]]; then
-                logc "    - the Starship prompt already shows a bold username and dimmed @hostname in two colors"
+                log_report "    - the Starship prompt already shows a bold username and dimmed @hostname in two colors"
                 return 0
             fi
 
@@ -1799,7 +1825,7 @@ username.style_root|bold${root_style:+ ${root_style}}"
     fi
 
     if ! confirm "Show username@hostname in two colors, with a bold username and dimmed @hostname?"; then
-        logc "    - kept the current Starship prompt"
+        log_report "    - kept the current Starship prompt"
         return 0
     fi
     if _write_starship_identity "${config}" "${updated_layout}" "${updated_right}" <<EOF
@@ -1808,9 +1834,9 @@ hostname.style|${hostname_style}
 hostname.format|${hostname_format}${hostname_suffix}
 EOF
     then
-        logc "    - configured the Starship prompt with a bold username and dimmed @hostname in two colors"
+        log_report "    - configured the Starship prompt with a bold username and dimmed @hostname in two colors"
     else
-        logc "    - {{RED}}could not configure the Starship prompt{{RESET}}"
+        log_report "    - {{RED}}could not configure the Starship prompt{{RESET}}"
         return 1
     fi
 }
@@ -1827,7 +1853,7 @@ function install_starship_for_host() {
     if is_windows; then
         pm_install winget Starship.Starship || return 1
     elif is_nixos; then
-        logc "    - installing {{BOLD}}{{BLUE}}Starship{{RESET}} {{DIM}}(nixpkgs){{RESET}}"
+        log_report "    - installing {{BOLD}}{{BLUE}}Starship{{RESET}} {{DIM}}(nixpkgs){{RESET}}"
         nix_install starship || return 1
     else
         # The script-based install needs curl. Install it here, where
@@ -1937,7 +1963,7 @@ function _ensure_in_etc_shells() {
     if [ -r "${shells_file}" ] && grep -qxF "${shell_path}" "${shells_file}"; then
         return 0
     fi
-    logc "    - adding {{BLUE}}${shell_path}{{RESET}} to ${shells_file}"
+    log_report "    - adding {{BLUE}}${shell_path}{{RESET}} to ${shells_file}"
     printf '%s\n' "${shell_path}" | _bootstrap_privileged tee -a "${shells_file}" > /dev/null
 }
 
@@ -1960,7 +1986,7 @@ function set_login_shell() {
     elif has_command "usermod"; then
         _bootstrap_privileged usermod -s "${shell_path}" "${user}"
     else
-        logc "    - {{RED}}ERROR:{{RESET}} neither {{BOLD}}chsh{{RESET}} nor {{BOLD}}usermod{{RESET}} is available to change the login shell"
+        log_report "    - {{RED}}ERROR:{{RESET}} neither {{BOLD}}chsh{{RESET}} nor {{BOLD}}usermod{{RESET}} is available to change the login shell"
         return 1
     fi
 }
@@ -1990,7 +2016,7 @@ function configure_zsh_for_user() {
     local adaptive="${ADAPTIVE_SHELL:-${ROOT}}/adaptive.sh"
 
     if [ -f "${zshrc}" ] && grep -qF "adaptive.sh" "${zshrc}"; then
-        logc "    - {{DIM}}${zshrc} already sources adaptive.sh; left unchanged{{RESET}}"
+        log_report "    - {{DIM}}${zshrc} already sources adaptive.sh; left unchanged{{RESET}}"
         return 0
     fi
 
@@ -2009,7 +2035,7 @@ function configure_zsh_for_user() {
         printf '%s\n' "# <<< adaptive-shell <<<"
     } >> "${zshrc}" || return 1
 
-    logc "    - configured {{BLUE}}${zshrc}{{RESET}} to load adaptive-shell"
+    log_report "    - configured {{BLUE}}${zshrc}{{RESET}} to load adaptive-shell"
 }
 
 # _zsh_add_history_settings
@@ -2022,7 +2048,7 @@ function _zsh_add_history_settings() {
         _zsh_history_settings
         printf '%s\n' "# <<< adaptive-shell history <<<"
     } >> "${zshrc}" || return 1
-    logc "    - added history settings to {{BLUE}}${zshrc}{{RESET}} for new shells"
+    log_report "    - added history settings to {{BLUE}}${zshrc}{{RESET}} for new shells"
 }
 
 # _zsh_history_config
@@ -2099,7 +2125,7 @@ function copy_bash_history_to_zsh() (
     set -o pipefail
     _bash_history_as_zsh "${source_file}" "${target}" > "${tmp}" || return 1
     if [ ! -s "${tmp}" ]; then
-        logc "    - zsh already has your Bash history"
+        log_report "    - zsh already has your Bash history"
         return 0
     fi
     count="$(LC_ALL=C awk '!joined { n++ } { joined = /\\$/ } END { print n + 0 }' "${tmp}")"
@@ -2111,7 +2137,7 @@ function copy_bash_history_to_zsh() (
     else
         mv -f "${tmp}" "${target}" || return 1
     fi
-    logc "    - copied {{BOLD}}${count}{{RESET}} commands from your Bash history to {{BLUE}}${target}{{RESET}}"
+    log_report "    - copied {{BOLD}}${count}{{RESET}} commands from your Bash history to {{BLUE}}${target}{{RESET}}"
 )
 
 # switch_to_zsh
@@ -2121,7 +2147,7 @@ function copy_bash_history_to_zsh() (
 # that last part becomes a printed follow-up.
 function switch_to_zsh() {
     if ! has_command "zsh"; then
-        logc "    - installing {{BOLD}}{{BLUE}}zsh{{RESET}}"
+        log_report "    - installing {{BOLD}}{{BLUE}}zsh{{RESET}}"
         if install_zsh_for_host; then
             BOOTSTRAP_INSTALLED+=("zsh")
         else
@@ -2137,10 +2163,10 @@ function switch_to_zsh() {
     fi
 
     if is_nixos; then
-        logc "    - on NixOS the login shell is declared in {{BOLD}}configuration.nix{{RESET}}; add:"
-        logc "      {{BOLD}}programs.zsh.enable = true;{{RESET}}"
-        logc "      {{BOLD}}users.users.${USER:-<you>}.shell = pkgs.zsh;{{RESET}}"
-        logc "      then run {{BOLD}}sudo nixos-rebuild switch{{RESET}}"
+        log_report "    - on NixOS the login shell is declared in {{BOLD}}configuration.nix{{RESET}}; add:"
+        log_report "      {{BOLD}}programs.zsh.enable = true;{{RESET}}"
+        log_report "      {{BOLD}}users.users.${USER:-<you>}.shell = pkgs.zsh;{{RESET}}"
+        log_report "      then run {{BOLD}}sudo nixos-rebuild switch{{RESET}}"
         BOOTSTRAP_TODO+=("set zsh as the login shell in configuration.nix")
         return 0
     fi
@@ -2154,9 +2180,9 @@ function switch_to_zsh() {
 
     if _ensure_in_etc_shells "${shell_path}" && set_login_shell "${shell_path}"; then
         BOOTSTRAP_INSTALLED+=("login shell -> zsh")
-        logc "    - login shell is now {{BOLD}}${shell_path}{{RESET}} {{DIM}}(from your next login; {{BOLD}}exec zsh{{RESET}}{{DIM}} starts it now){{RESET}}"
+        log_report "    - login shell is now {{BOLD}}${shell_path}{{RESET}} {{DIM}}(from your next login; {{BOLD}}exec zsh{{RESET}}{{DIM}} starts it now){{RESET}}"
     else
-        logc "    - {{YELLOW}}WARN:{{RESET}} could not change the login shell; run {{BOLD}}chsh -s ${shell_path}{{RESET}} yourself"
+        log_report "    - {{YELLOW}}WARN:{{RESET}} could not change the login shell; run {{BOLD}}chsh -s ${shell_path}{{RESET}} yourself"
         BOOTSTRAP_FAILED+=("login shell -> zsh")
         return 1
     fi
@@ -2207,22 +2233,22 @@ function bootstrap_step_bash() {
     fi
 
     if [ -n "${running_version}" ]; then
-        logc "    - running Bash ${running_version%%(*}"
+        log_report "    - running Bash ${running_version%%(*}"
     else
-        logc "    - bootstrap is using Bash ${BASH_VERSION%%(*}"
+        log_report "    - bootstrap is using Bash ${BASH_VERSION%%(*}"
     fi
     if [ -n "${login_major}" ]; then
-        logc "    - login shell uses Bash major version ${login_major}"
+        log_report "    - login shell uses Bash major version ${login_major}"
     fi
     if is_windows; then
-        logc "    - Bash upgrades are managed by Git for Windows"
+        log_report "    - Bash upgrades are managed by Git for Windows"
         return 0
     fi
     if [[ "${running_version}" != 3.* && "${login_major}" != 3 ]]; then
         if [ "${detected_version%%.*}" -ge 4 ]; then
-            logc "    - bash upgrade skipped; bash ${detected_version%%(*} is modern"
+            log_report "    - bash upgrade skipped; bash ${detected_version%%(*} is modern"
         else
-            logc "    - Bash upgrade skipped (requires Bash 3 as the running or login shell)"
+            log_report "    - Bash upgrade skipped (requires Bash 3 as the running or login shell)"
         fi
         return 0
     fi
@@ -2234,13 +2260,13 @@ function bootstrap_step_bash() {
             question="Bash 3 detected. Install Bash 4 or newer and use it as your login shell?"
         fi
         if ! confirm "${question}"; then
-            logc "    - Bash upgrade declined"
+            log_report "    - Bash upgrade declined"
             return 0
         fi
 
         if is_mac && ! has_command brew && ! has_command port; then
             if ! confirm "Install Homebrew to install Bash?"; then
-                logc "    - Bash installation skipped because Homebrew setup was declined"
+                log_report "    - Bash installation skipped because Homebrew setup was declined"
                 return 0
             fi
             if ! install_homebrew; then
@@ -2254,31 +2280,31 @@ function bootstrap_step_bash() {
             shell_path="$(modern_bash_path "${login_bash}")" || shell_path=""
         fi
         if [ -z "${shell_path}" ]; then
-            logc "    - {{YELLOW}}WARN:{{RESET}} could not find Bash 4 or newer after installation"
+            log_report "    - {{YELLOW}}WARN:{{RESET}} could not find Bash 4 or newer after installation"
             BOOTSTRAP_FAILED+=("Bash")
             return 1
         fi
         BOOTSTRAP_INSTALLED+=("Bash")
     else
-        logc "    - modern Bash is already installed at ${shell_path}"
+        log_report "    - modern Bash is already installed at ${shell_path}"
         if [ "${login_major}" = 3 ] && ! confirm "Bash 3 detected. Use ${shell_path} as your login shell?"; then
-            logc "    - Bash login shell upgrade declined"
+            log_report "    - Bash login shell upgrade declined"
             return 0
         fi
     fi
 
     printf -v start_command 'exec %q -l' "${shell_path}"
-    logc "    - start modern Bash in this terminal with {{BOLD}}${start_command}{{RESET}}"
+    log_report "    - start modern Bash in this terminal with {{BOLD}}${start_command}{{RESET}}"
 
     if [ "${login_major}" = 3 ] && [ "${shell_path}" != "${current}" ]; then
         if is_nixos; then
-            logc "    - set {{BOLD}}users.users.${USER:-<you>}.shell = pkgs.bashInteractive;{{RESET}} in configuration.nix, then run {{BOLD}}sudo nixos-rebuild switch{{RESET}}"
+            log_report "    - set {{BOLD}}users.users.${USER:-<you>}.shell = pkgs.bashInteractive;{{RESET}} in configuration.nix, then run {{BOLD}}sudo nixos-rebuild switch{{RESET}}"
             BOOTSTRAP_TODO+=("set Bash as the login shell in configuration.nix")
         elif _ensure_in_etc_shells "${shell_path}" && set_login_shell "${shell_path}"; then
-            logc "    - your next login will use {{BOLD}}${shell_path}{{RESET}}"
+            log_report "    - your next login will use {{BOLD}}${shell_path}{{RESET}}"
             BOOTSTRAP_INSTALLED+=("login shell -> Bash")
         else
-            logc "    - {{YELLOW}}WARN:{{RESET}} could not set ${shell_path} as the login shell"
+            log_report "    - {{YELLOW}}WARN:{{RESET}} could not set ${shell_path} as the login shell"
             BOOTSTRAP_FAILED+=("login shell -> Bash")
             return 1
         fi
@@ -2372,7 +2398,7 @@ function _rex_channel() {
 # `apt install rex` would pick. `apt upgrade` updates Rex from then on.
 function _rex_apt_install() {
     local -r channel="${1:-stable}"
-    logc "    - installing {{BOLD}}{{BLUE}}Rex{{RESET}} {{DIM}}(apt, ${channel} channel){{RESET}}"
+    log_report "    - installing {{BOLD}}{{BLUE}}Rex{{RESET}} {{DIM}}(apt, ${channel} channel){{RESET}}"
     _run_remote_script "https://pkgs.superlogical.com/rex/install.sh" sh --channel "${channel}" < /dev/null || return 1
     hash -r
     [ "$(_rex_package)" = "rex" ]
@@ -2405,19 +2431,19 @@ function _bootstrap_offer_rex_service() {
     # In a Rex session, bootstrap_step_rex asks this later
     ! is_rex || return 0
     if ! _rex_systemd_running; then
-        logc "    - {{DIM}}skipped the Rex service: systemd is not running on this host{{RESET}}"
+        log_report "    - {{DIM}}skipped the Rex service: systemd is not running on this host{{RESET}}"
         return 0
     fi
     if _rex_service_enabled; then
-        logc "    - {{BOLD}}Rex{{RESET}} is already set up to start with this host"
+        log_report "    - {{BOLD}}Rex{{RESET}} is already set up to start with this host"
         return 0
     fi
 
     confirm "Set up Rex as a service that starts with this host?" || return 0
     # The socket alone would wait for a first connection before starting Rex
-    if ! _bootstrap_exec "${rex}" server install < /dev/null \
-        || ! _bootstrap_exec systemctl --user enable rex.service; then
-        logc "    - {{YELLOW}}WARN:{{RESET}} could not set up the {{BOLD}}Rex{{RESET}} service"
+    if ! _bootstrap_output _bootstrap_exec "${rex}" server install < /dev/null \
+        || ! _bootstrap_output _bootstrap_exec systemctl --user enable rex.service; then
+        log_report "    - {{YELLOW}}WARN:{{RESET}} could not set up the {{BOLD}}Rex{{RESET}} service"
         BOOTSTRAP_FAILED+=("Rex service")
         return 0
     fi
@@ -2426,8 +2452,8 @@ function _bootstrap_offer_rex_service() {
     # Without the socket, another server is in use and this one has to wait
     if ! systemctl --user is-active --quiet rex.socket 2> /dev/null; then
         BOOTSTRAP_TODO+=("the Rex service takes over at the next boot, because a Rex server is already in use")
-    elif ! _bootstrap_exec systemctl --user start rex.service; then
-        logc "    - {{YELLOW}}WARN:{{RESET}} the {{BOLD}}Rex{{RESET}} service did not start"
+    elif ! _bootstrap_output _bootstrap_exec systemctl --user start rex.service; then
+        log_report "    - {{YELLOW}}WARN:{{RESET}} the {{BOLD}}Rex{{RESET}} service did not start"
         BOOTSTRAP_FAILED+=("Rex service start")
     fi
 }
@@ -2457,7 +2483,7 @@ function _rex_repoint_units() {
         for file in "${dir}"/*.service "${dir}"/*.service.d/*.conf; do
             [ -f "${file}" ] || continue
             grep -Eq "^[^#]*${before}${pattern}${after}" "${file}" 2> /dev/null || continue
-            logc "    - pointing {{BOLD}}${file}{{RESET}} at {{BOLD}}${new}{{RESET}}"
+            log_report "    - pointing {{BOLD}}${file}{{RESET}} at {{BOLD}}${new}{{RESET}}"
             local -a edit=(sed -E -i --follow-symlinks "s#${before}${pattern}${after}#\\1${new}\\3#g" "${file}")
             if [[ "${dir}" == "${system_dir}" ]]; then
                 _bootstrap_privileged "${edit[@]}" || return 1
@@ -2509,7 +2535,7 @@ function _rex_restart_if_idle() {
         _bootstrap_exec systemctl --user start rex.service
         return
     fi
-    logc "    - the {{BOLD}}Rex{{RESET}} service is in use, so it keeps running the old binary until it restarts"
+    log_report "    - the {{BOLD}}Rex{{RESET}} service is in use, so it keeps running the old binary until it restarts"
     BOOTSTRAP_TODO+=("run 'systemctl --user restart rex.service' to finish moving Rex to apt; this ends the programs in your Rex sessions")
 }
 
@@ -2525,7 +2551,7 @@ function _rex_move_to_apt() {
     fi
     for file in "$@"; do
         _rex_repoint_units "${file}" "${packaged}" || return 1
-        logc "    - removing {{BOLD}}${file}{{RESET}}"
+        log_report "    - removing {{BOLD}}${file}{{RESET}}"
         _rex_remove_copy "${file}" || return 1
     done
     hash -r
@@ -2555,10 +2581,10 @@ function _bootstrap_offer_rex() {
     package="$(_rex_package)" || package=""
     if [ "${package}" = "other" ]; then
         # Both packages are named rex, so only one can be installed
-        logc "    - {{YELLOW}}WARN:{{RESET}} the installed {{BOLD}}rex{{RESET}} package is an unrelated Perl automation tool, not the Rex terminal multiplexer"
+        log_report "    - {{YELLOW}}WARN:{{RESET}} the installed {{BOLD}}rex{{RESET}} package is an unrelated Perl automation tool, not the Rex terminal multiplexer"
         confirm "Remove the Perl rex package?" || return 0
         if ! _bootstrap_privileged env DEBIAN_FRONTEND=noninteractive apt-get remove -y rex < /dev/null; then
-            logc "    - {{YELLOW}}WARN:{{RESET}} could not remove the Perl {{BOLD}}rex{{RESET}} package"
+            log_report "    - {{YELLOW}}WARN:{{RESET}} could not remove the Perl {{BOLD}}rex{{RESET}} package"
             BOOTSTRAP_FAILED+=("couldn't remove the Perl rex package")
             return 0
         fi
@@ -2574,11 +2600,11 @@ function _bootstrap_offer_rex() {
 
     if [ "${#copies[@]}" -eq 0 ]; then
         if [ "${package}" = "rex" ]; then
-            logc "    - {{BOLD}}Rex{{RESET}} is already installed with {{BOLD}}apt{{RESET}}"
+            log_report "    - {{BOLD}}Rex{{RESET}} is already installed with {{BOLD}}apt{{RESET}}"
         else
             confirm "Install Rex (terminal multiplexer)?" || return 0
             if ! _rex_apt_install; then
-                logc "    - {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}Rex{{RESET}}"
+                log_report "    - {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}Rex{{RESET}}"
                 BOOTSTRAP_FAILED+=("Rex")
                 return 0
             fi
@@ -2589,16 +2615,16 @@ function _bootstrap_offer_rex() {
     fi
 
     if [ "${package}" = "rex" ]; then
-        logc "    - {{BOLD}}rex{{RESET}} is installed with {{BOLD}}apt{{RESET}}, but there is another copy outside it {{DIM}}($(_bootstrap_join "${copies[@]}")){{RESET}}"
+        log_report "    - {{BOLD}}rex{{RESET}} is installed with {{BOLD}}apt{{RESET}}, but there is another copy outside it {{DIM}}($(_bootstrap_join "${copies[@]}")){{RESET}}"
     else
-        logc "    - {{BOLD}}rex{{RESET}} is installed on the system but not using the {{REVERSE}}apt{{NO_REVERSE}} package manager {{DIM}}($(_bootstrap_join "${copies[@]}")){{RESET}}"
+        log_report "    - {{BOLD}}rex{{RESET}} is installed on the system but not using the {{REVERSE}}apt{{NO_REVERSE}} package manager {{DIM}}($(_bootstrap_join "${copies[@]}")){{RESET}}"
     fi
     for file in "${copies[@]}"; do
         case "${file}" in
             "${HOME}/.local/bin/rex" | /usr/local/bin/rex) ;;
             *)
                 # Nix, Homebrew or a custom build: deleting its file would break it
-                logc "    - {{DIM}}not moved: ${file} was not put there by Rex's install script{{RESET}}"
+                log_report "    - {{DIM}}not moved: ${file} was not put there by Rex's install script{{RESET}}"
                 BOOTSTRAP_TODO+=("uninstall ${file} with the tool that installed it, then run adaptive_bootstrap to get Rex from apt")
                 _bootstrap_offer_rex_service "${copies[0]}"
                 return 0
@@ -2611,7 +2637,7 @@ function _bootstrap_offer_rex() {
         return 0
     fi
     if ! _rex_move_to_apt "${copies[@]}"; then
-        logc "    - {{YELLOW}}WARN:{{RESET}} could not finish moving {{BOLD}}Rex{{RESET}} to apt"
+        log_report "    - {{YELLOW}}WARN:{{RESET}} could not finish moving {{BOLD}}Rex{{RESET}} to apt"
         BOOTSTRAP_FAILED+=("Rex (move to apt)")
         return 0
     fi
@@ -2763,11 +2789,11 @@ function _bootstrap_summary_block() {
 # the steps asked for, each under the step that reported it. Returns non-zero
 # when something failed.
 function _bootstrap_summary() {
-    logc ""
-    logc "{{BOLD}}Summary{{RESET}} {{DIM}}· $(uname -n 2> /dev/null || hostname){{RESET}}"
+    log_report ""
+    log_report "{{BOLD}}Summary{{RESET}} {{DIM}}· $(uname -n 2> /dev/null || hostname){{RESET}}"
     if [ "${#BOOTSTRAP_SUMMARY_CHANGED[@]}" -eq 0 ] && [ "${#BOOTSTRAP_SUMMARY_FAILED[@]}" -eq 0 ] \
         && [ "${#BOOTSTRAP_SUMMARY_NEXT[@]}" -eq 0 ]; then
-        logc "    {{GREEN}}✓{{RESET}} nothing needed changing"
+        log_report "    {{GREEN}}✓{{RESET}} nothing needed changing"
         return 0
     fi
     _bootstrap_summary_block "{{GREEN}}✓{{RESET}}" "changed" ${BOOTSTRAP_SUMMARY_CHANGED[@]+"${BOOTSTRAP_SUMMARY_CHANGED[@]}"}
@@ -2782,7 +2808,7 @@ function _bootstrap_summary() {
 function _bootstrap_list() {
     local item
     for item in "$@"; do
-        logc "        {{DIM}}•{{RESET}} ${item}"
+        log_report "        {{DIM}}•{{RESET}} ${item}"
     done
 }
 
@@ -2790,11 +2816,11 @@ function _bootstrap_list() {
 #
 # Step 1: offers to install Starship, then checks its prompt.
 function bootstrap_step_starship() {
-    logc "\n{{BOLD}}1. Prompt{{RESET}}"
+    log_report "\n{{BOLD}}1. Prompt{{RESET}}"
     if has_command "starship"; then
-        logc "    - {{BOLD}}starship{{RESET}} is already installed"
+        log_report "    - {{BOLD}}starship{{RESET}} is already installed"
     else
-        logc "    - {{BOLD}}{{GREEN}}starship{{RESET}} -- the prompt this config expects -- is not installed"
+        log_report "    - {{BOLD}}{{GREEN}}starship{{RESET}} -- the prompt this config expects -- is not installed"
         confirm "Install Starship?" || return 0
         if ! install_starship_for_host; then
             BOOTSTRAP_FAILED+=("Starship")
@@ -2810,15 +2836,15 @@ function bootstrap_step_starship() {
 #
 # Step 2: offers to switch a Bash login shell to zsh or upgrade Bash 3.
 function bootstrap_step_shell() {
-    logc "\n{{BOLD}}2. Shell{{RESET}}"
+    log_report "\n{{BOLD}}2. Shell{{RESET}}"
 
     local current
     if ! current="$(login_shell)"; then
-        logc "    - {{DIM}}skipped: no login shell to change on this host{{RESET}}"
+        log_report "    - {{DIM}}skipped: no login shell to change on this host{{RESET}}"
     else
-        logc "    - login shell is {{BOLD}}${current##*/}{{RESET}} {{DIM}}(${current}){{RESET}}"
+        log_report "    - login shell is {{BOLD}}${current##*/}{{RESET}} {{DIM}}(${current}){{RESET}}"
         if [[ "${current##*/}" == bash ]] && confirm "Do you want to switch to zsh?"; then
-            logc "    - Bash upgrade skipped because you chose zsh"
+            log_report "    - Bash upgrade skipped because you chose zsh"
             switch_to_zsh
             return
         fi
@@ -2830,13 +2856,13 @@ function bootstrap_step_shell() {
 #
 # Step 3: offers the host toolchain before utilities that may need it.
 function bootstrap_step_build_tools() {
-    logc "\n{{BOLD}}3. Build tools{{RESET}}"
+    log_report "\n{{BOLD}}3. Build tools{{RESET}}"
     if build_tools_present; then
-        logc "    - the build tools are already installed"
+        log_report "    - the build tools are already installed"
         return 0
     fi
 
-    logc "    - the build tools are missing"
+    log_report "    - the build tools are missing"
     confirm "Install build tools?" || return 0
     if install_build_tools_for_host; then
         _bootstrap_refresh_path
@@ -2845,7 +2871,7 @@ function bootstrap_step_build_tools() {
         elif is_mac; then
             BOOTSTRAP_TODO+=("finish installing Xcode Command Line Tools")
         else
-            logc "    - could not find the build tools after installation"
+            log_report "    - could not find the build tools after installation"
             BOOTSTRAP_FAILED+=("Build tools")
         fi
     else
@@ -2859,7 +2885,7 @@ function bootstrap_step_build_tools() {
 function _bootstrap_offer_nala() {
     supports_nala || return 0
     if has_command "nala"; then
-        logc "    - {{BOLD}}Nala{{RESET}} is already installed"
+        log_report "    - {{BOLD}}Nala{{RESET}} is already installed"
         return 0
     fi
 
@@ -2868,7 +2894,7 @@ function _bootstrap_offer_nala() {
     if source "${UTILS}/install.sh" && install_nala pm_install apt; then
         BOOTSTRAP_INSTALLED+=("Nala")
     else
-        logc "    - {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}Nala{{RESET}} from the configured APT sources"
+        log_report "    - {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}Nala{{RESET}} from the configured APT sources"
         BOOTSTRAP_FAILED+=("Nala")
     fi
 }
@@ -2877,7 +2903,7 @@ function _bootstrap_offer_nala() {
 #
 # Step 4: offers to install the missing core utilities.
 function bootstrap_step_core_utils() {
-    logc "\n{{BOLD}}4. Core utilities{{RESET}}"
+    log_report "\n{{BOLD}}4. Core utilities{{RESET}}"
     _bootstrap_offer_nala
 
     local -a missing=()
@@ -2887,11 +2913,11 @@ function bootstrap_step_core_utils() {
     done <<< "$(missing_core_utils)"
 
     if [ "${#missing[@]}" -eq 0 ]; then
-        logc "    - all core utilities are already installed"
+        log_report "    - all core utilities are already installed"
         return 0
     fi
 
-    logc "    - not yet installed:"
+    log_report "    - not yet installed:"
     _bootstrap_list "${missing[@]}"
     if confirm "Install them?"; then
         install_core_utils
@@ -2902,10 +2928,10 @@ function bootstrap_step_core_utils() {
 #
 # Step 5: offers to install uv when it is missing.
 function bootstrap_step_uv() {
-    logc "\n{{BOLD}}5. Python package manager{{RESET}}"
+    log_report "\n{{BOLD}}5. Python package manager{{RESET}}"
 
     if has_command "uv"; then
-        logc "    - {{BOLD}}uv{{RESET}} is already installed"
+        log_report "    - {{BOLD}}uv{{RESET}} is already installed"
         return 0
     fi
 
@@ -2929,7 +2955,7 @@ function bootstrap_offer_node_and_npm() {
     has_command "npm" || missing+=(npm)
     has_command "node" && had_node=1
     if [ "${#missing[@]}" -eq 0 ]; then
-        logc "    - {{BOLD}}Node.js{{RESET}} and {{BOLD}}npm{{RESET}} are already installed"
+        log_report "    - {{BOLD}}Node.js{{RESET}} and {{BOLD}}npm{{RESET}} are already installed"
         _bootstrap_offer_node_24
         return 0
     fi
@@ -2940,7 +2966,7 @@ function bootstrap_offer_node_and_npm() {
         node) label="Node.js" ;;
         npm) label="npm" ;;
     esac
-    logc "    - {{BOLD}}${label}{{RESET}} missing"
+    log_report "    - {{BOLD}}${label}{{RESET}} missing"
     confirm "Install ${label}?" || return 0
 
     install_node_and_npm_for_host || true
@@ -2975,7 +3001,7 @@ function _bootstrap_offer_node_24() {
         _bootstrap_report_shadowed_node
         return 0
     fi
-    logc "    - {{YELLOW}}Node.js $(node --version 2> /dev/null) is older than v24{{RESET}}"
+    log_report "    - {{YELLOW}}Node.js $(node --version 2> /dev/null) is older than v24{{RESET}}"
     confirm "Upgrade to Node.js 24?" || return 0
     _bootstrap_upgrade_node
 }
@@ -3009,15 +3035,15 @@ function _bootstrap_upgrade_node() {
 # Step 6: checks Node.js and npm together, moves Node.js to version 24, and
 # offers Bun separately.
 function bootstrap_step_javascript() {
-    logc "\n{{BOLD}}6. JavaScript{{RESET}}"
+    log_report "\n{{BOLD}}6. JavaScript{{RESET}}"
     bootstrap_offer_node_and_npm
 
     if has_command "bun"; then
-        logc "    - {{BOLD}}Bun{{RESET}} is already installed"
+        log_report "    - {{BOLD}}Bun{{RESET}} is already installed"
         return 0
     fi
 
-    logc "    - {{BOLD}}Bun{{RESET}} is missing"
+    log_report "    - {{BOLD}}Bun{{RESET}} is missing"
     if confirm "Install Bun?"; then
         if install_bun_for_host; then
             BOOTSTRAP_INSTALLED+=("Bun")
@@ -3031,18 +3057,18 @@ function bootstrap_step_javascript() {
 #
 # Step 7: offers to install Rust and cargo-binstall.
 function bootstrap_step_rust() {
-    logc "\n{{BOLD}}7. Rust and just{{RESET}}"
+    log_report "\n{{BOLD}}7. Rust and just{{RESET}}"
 
     if has_command "cargo" && has_command "cargo-binstall"; then
-        logc "    - {{BOLD}}Rust{{RESET}} and {{BOLD}}cargo-binstall{{RESET}} are already installed"
+        log_report "    - {{BOLD}}Rust{{RESET}} and {{BOLD}}cargo-binstall{{RESET}} are already installed"
         retry_core_utils_with_cargo
         return 0
     fi
 
     local question="Install Rust (rustup) and cargo-binstall?"
     if has_command "cargo"; then
-        logc "    - {{BOLD}}Rust{{RESET}} is installed but {{BOLD}}cargo-binstall{{RESET}} is not"
-        logc "    - installing cargo-binstall also updates stable Rust and Cargo"
+        log_report "    - {{BOLD}}Rust{{RESET}} is installed but {{BOLD}}cargo-binstall{{RESET}} is not"
+        log_report "    - installing cargo-binstall also updates stable Rust and Cargo"
         question="Install cargo-binstall?"
     fi
 
@@ -3074,7 +3100,7 @@ function install_just_for_host() {
     has_command "just" && return 0
 
     if has_command "cargo" && has_command "cargo-binstall"; then
-        logc "    - installing {{BOLD}}{{BLUE}}just{{RESET}} {{DIM}}(cargo-binstall){{RESET}}"
+        log_report "    - installing {{BOLD}}{{BLUE}}just{{RESET}} {{DIM}}(cargo-binstall){{RESET}}"
         if _bootstrap_exec cargo binstall --no-confirm just < /dev/null; then
             _bootstrap_refresh_path
             has_command "just" && return 0
@@ -3087,7 +3113,7 @@ function install_just_for_host() {
         has_command "just" && return 0
     fi
 
-    logc "    - installing {{BOLD}}{{BLUE}}just{{RESET}} {{DIM}}(official installer){{RESET}}"
+    log_report "    - installing {{BOLD}}{{BLUE}}just{{RESET}} {{DIM}}(official installer){{RESET}}"
     _run_remote_script "https://just.systems/install.sh" bash --to "${HOME}/.local/bin" < /dev/null || return 1
     _bootstrap_refresh_path
     has_command "just"
@@ -3098,7 +3124,7 @@ function install_just_for_host() {
 # Offers just once Rust setup has finished and records the outcome.
 function _bootstrap_offer_just() {
     if has_command "just"; then
-        logc "    - {{BOLD}}just{{RESET}} is already installed"
+        log_report "    - {{BOLD}}just{{RESET}} is already installed"
         return 0
     fi
 
@@ -3106,7 +3132,7 @@ function _bootstrap_offer_just() {
     if install_just_for_host; then
         BOOTSTRAP_INSTALLED+=("just")
     else
-        logc "    - {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}just{{RESET}}"
+        log_report "    - {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}just{{RESET}}"
         BOOTSTRAP_FAILED+=("just")
     fi
 }
@@ -3115,31 +3141,31 @@ function _bootstrap_offer_just() {
 #
 # Step 8: offers a current Neovim and Tree-sitter CLI.
 function bootstrap_step_neovim() {
-    logc "\n{{BOLD}}8. Neovim{{RESET}}"
+    log_report "\n{{BOLD}}8. Neovim{{RESET}}"
     local version="" question needs_nvim=0 needs_tree_sitter=0
     if ! has_command "nvim"; then
-        logc "    - {{BOLD}}Neovim{{RESET}} is missing"
+        log_report "    - {{BOLD}}Neovim{{RESET}} is missing"
         needs_nvim=1
     elif ! version="$(neovim_version nvim)"; then
-        logc "    - {{YELLOW}}could not determine the current Neovim version{{RESET}}"
+        log_report "    - {{YELLOW}}could not determine the current Neovim version{{RESET}}"
         needs_nvim=1
     elif _neovim_version_is_modern "${version}"; then
-        logc "    - Neovim {{BOLD}}${version}{{RESET}} is already installed"
+        log_report "    - Neovim {{BOLD}}${version}{{RESET}} is already installed"
     else
-        logc "    - {{YELLOW}}Neovim ${version} is older than v0.12.0{{RESET}}"
+        log_report "    - {{YELLOW}}Neovim ${version} is older than v0.12.0{{RESET}}"
         needs_nvim=1
     fi
 
     if ! has_command "tree-sitter"; then
-        logc "    - {{BOLD}}Tree-sitter CLI{{RESET}} is missing"
+        log_report "    - {{BOLD}}Tree-sitter CLI{{RESET}} is missing"
         needs_tree_sitter=1
     elif ! version="$(tree_sitter_version tree-sitter)"; then
-        logc "    - {{YELLOW}}could not determine the current Tree-sitter CLI version{{RESET}}"
+        log_report "    - {{YELLOW}}could not determine the current Tree-sitter CLI version{{RESET}}"
         needs_tree_sitter=1
     elif _tree_sitter_version_is_supported "${version}"; then
-        logc "    - Tree-sitter CLI {{BOLD}}${version}{{RESET}} is already installed"
+        log_report "    - Tree-sitter CLI {{BOLD}}${version}{{RESET}} is already installed"
     else
-        logc "    - {{YELLOW}}Tree-sitter CLI ${version} is older than 0.26.1{{RESET}}"
+        log_report "    - {{YELLOW}}Tree-sitter CLI ${version} is older than 0.26.1{{RESET}}"
         needs_tree_sitter=1
     fi
 
@@ -3155,7 +3181,7 @@ function bootstrap_step_neovim() {
         if install_modern_neovim; then
             BOOTSTRAP_INSTALLED+=("Neovim")
         else
-            logc "    - could not activate Neovim v0.12.0 or later"
+            log_report "    - could not activate Neovim v0.12.0 or later"
             BOOTSTRAP_FAILED+=("Neovim")
         fi
     fi
@@ -3163,7 +3189,7 @@ function bootstrap_step_neovim() {
         if install_tree_sitter_for_host; then
             BOOTSTRAP_INSTALLED+=("Tree-sitter CLI")
         else
-            logc "    - could not activate Tree-sitter CLI 0.26.1 or later"
+            log_report "    - could not activate Tree-sitter CLI 0.26.1 or later"
             BOOTSTRAP_FAILED+=("Tree-sitter CLI")
         fi
     fi
@@ -3188,7 +3214,7 @@ function _install_luacheck_release() (
         *) return 1 ;;
     esac
 
-    logc "    - installing {{BOLD}}{{BLUE}}luacheck{{RESET}} {{DIM}}(upstream binary){{RESET}}"
+    log_report "    - installing {{BOLD}}{{BLUE}}luacheck{{RESET}} {{DIM}}(upstream binary){{RESET}}"
     _bootstrap_exec mkdir -p "${bin_dir}" || return 1
     tmp="$(mktemp "${bin_dir}/.luacheck.XXXXXX")" || return 1
     trap 'rm -f "${tmp}"' EXIT
@@ -3222,7 +3248,7 @@ function install_luacheck_for_host() {
 # Offers the Lua linter used on the Neovim config and records the outcome.
 function _bootstrap_offer_luacheck() {
     if has_command "luacheck"; then
-        logc "    - {{BOLD}}luacheck{{RESET}} is already installed"
+        log_report "    - {{BOLD}}luacheck{{RESET}} is already installed"
         return 0
     fi
 
@@ -3230,7 +3256,7 @@ function _bootstrap_offer_luacheck() {
     if install_luacheck_for_host; then
         BOOTSTRAP_INSTALLED+=("luacheck")
     else
-        logc "    - {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}luacheck{{RESET}}"
+        log_report "    - {{YELLOW}}WARN:{{RESET}} could not install {{BOLD}}luacheck{{RESET}}"
         BOOTSTRAP_FAILED+=("luacheck")
     fi
 }
@@ -3240,10 +3266,10 @@ function _bootstrap_offer_luacheck() {
 # Step 9: offers to install the missing AI agent CLIs. Skipped when
 # `curl` is not installed.
 function bootstrap_step_ai_agents() {
-    logc "\n{{BOLD}}9. AI agents{{RESET}}"
+    log_report "\n{{BOLD}}9. AI agents{{RESET}}"
 
     if ! has_command "curl"; then
-        logc "    - {{DIM}}skipped: the agent installers need {{BOLD}}curl{{RESET}}{{DIM}}, which is not installed{{RESET}}"
+        log_report "    - {{DIM}}skipped: the agent installers need {{BOLD}}curl{{RESET}}{{DIM}}, which is not installed{{RESET}}"
         return 0
     fi
 
@@ -3254,11 +3280,11 @@ function bootstrap_step_ai_agents() {
     done <<< "$(missing_ai_agents)"
 
     if [ "${#missing[@]}" -eq 0 ]; then
-        logc "    - all AI agent CLIs are already installed"
+        log_report "    - all AI agent CLIs are already installed"
         return 0
     fi
 
-    logc "    - not yet installed:"
+    log_report "    - not yet installed:"
     _bootstrap_list "${missing[@]}"
     if confirm "Install the AI agent CLIs?"; then
         install_ai_agents
@@ -3424,7 +3450,7 @@ function configure_rex_server() {
     fi
 
     export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-    _bootstrap_exec rex server install < /dev/null || return 1
+    _bootstrap_output _bootstrap_exec rex server install < /dev/null || return 1
     _rex_lingers || _bootstrap_privileged loginctl enable-linger "$(id -un)" || return 1
     _bootstrap_exec systemctl --user daemon-reload || return 1
     if [ -n "${node}" ]; then
@@ -3432,9 +3458,9 @@ function configure_rex_server() {
         _bootstrap_exec systemctl --user daemon-reload || return 1
     fi
     # `rex server install` only enables the socket
-    _bootstrap_exec systemctl --user enable rex.service || return 1
+    _bootstrap_output _bootstrap_exec systemctl --user enable rex.service || return 1
     # Leaves a server that is already running, and its sessions, alone
-    _bootstrap_exec rex server start < /dev/null || return 1
+    _bootstrap_output _bootstrap_exec rex server start < /dev/null || return 1
     [ -z "${node}" ] || _rex_join_tailnet "${node}"
 }
 
@@ -3459,7 +3485,7 @@ function _bootstrap_setup_rex() {
 # Step 11: in a Rex session, offers to install the Rex server or to make an
 # installed one start with the machine.
 function bootstrap_step_rex() {
-    logc "\n{{BOLD}}11. Rex{{RESET}}"
+    log_report "\n{{BOLD}}11. Rex{{RESET}}"
     if ! is_rex; then
         _ssh_note "skipped: this is not a Rex session"
         return 0
@@ -3527,22 +3553,22 @@ function _stores_file_modes() {
 # symlink is followed to the file that holds the content. Skipped where the
 # filesystem does not keep POSIX modes.
 function bootstrap_step_env_file() {
-    logc "\n{{BOLD}}12. Environment file{{RESET}}"
+    log_report "\n{{BOLD}}12. Environment file{{RESET}}"
     local -r env_file="${HOME}/.env"
     if [ ! -f "${env_file}" ]; then
-        logc "    - {{DIM}}there is no ~/.env file{{RESET}}"
+        log_report "    - {{DIM}}there is no ~/.env file{{RESET}}"
         return 0
     fi
     if is_windows; then
-        logc "    - {{DIM}}skipped: Git Bash cannot store the mode of ~/.env{{RESET}}"
+        log_report "    - {{DIM}}skipped: Git Bash cannot store the mode of ~/.env{{RESET}}"
         return 0
     fi
     if [ -n "$(find -L "${env_file}" -perm 400)" ]; then
-        logc "    - {{BOLD}}~/.env{{RESET}} is only readable by you (mode 400)"
+        log_report "    - {{BOLD}}~/.env{{RESET}} is only readable by you (mode 400)"
         return 0
     fi
     if [ ! -O "${env_file}" ]; then
-        logc "    - {{YELLOW}}~/.env{{RESET}} is not mode 400 and belongs to another user"
+        log_report "    - {{YELLOW}}~/.env{{RESET}} is not mode 400 and belongs to another user"
         BOOTSTRAP_TODO+=("ask the owner of ~/.env to set it to mode 400, or replace it with your own copy")
         return 0
     fi
@@ -3557,16 +3583,16 @@ function bootstrap_step_env_file() {
         hops=$((hops + 1))
     done
     if ! _stores_file_modes "$(dirname "${target}")"; then
-        logc "    - {{DIM}}skipped: the filesystem of ~/.env does not store POSIX modes{{RESET}}"
+        log_report "    - {{DIM}}skipped: the filesystem of ~/.env does not store POSIX modes{{RESET}}"
         return 0
     fi
 
-    logc "    - {{YELLOW}}~/.env{{RESET}} often holds tokens and API keys, but is not mode 400 (readable only by you)"
+    log_report "    - {{YELLOW}}~/.env{{RESET}} often holds tokens and API keys, but is not mode 400 (readable only by you)"
     if ! confirm "Set ~/.env to mode 400?"; then
         return 0
     fi
     if _bootstrap_exec chmod 400 "${env_file}"; then
-        logc "    - set {{BOLD}}~/.env{{RESET}} to mode 400"
+        log_report "    - set {{BOLD}}~/.env{{RESET}} to mode 400"
     else
         BOOTSTRAP_FAILED+=("~/.env permissions")
     fi
@@ -3598,10 +3624,10 @@ function install_zsh_suggestions() {
         return 0
     fi
     if ! has_command "git"; then
-        logc "    - {{RED}}ERROR:{{RESET}} {{BOLD}}git{{RESET}} is needed to install ${name}"
+        log_report "    - {{RED}}ERROR:{{RESET}} {{BOLD}}git{{RESET}} is needed to install ${name}"
         return 1
     fi
-    logc "    - cloning {{BOLD}}{{BLUE}}${name}{{RESET}} into ~/.zsh"
+    log_report "    - cloning {{BOLD}}{{BLUE}}${name}{{RESET}} into ~/.zsh"
     _bootstrap_exec git clone --quiet --depth 1 "https://github.com/zsh-users/${name}" "${HOME}/.zsh/${name}" &&
         zsh_suggestions_file > /dev/null
 }
@@ -3631,13 +3657,13 @@ function install_bash_suggestions() (
     url="https://github.com/akinomyoga/ble.sh/releases/download/nightly/ble-nightly.tar.xz"
     tmp="$(mktemp -d "${TMPDIR:-/tmp}/adaptive-blesh.XXXXXX")" || return 1
     trap 'rm -rf "${tmp}"' EXIT
-    logc "    - installing {{BOLD}}{{BLUE}}ble.sh{{RESET}} into ~/.local/share/blesh"
+    log_report "    - installing {{BOLD}}{{BLUE}}ble.sh{{RESET}} into ~/.local/share/blesh"
     if has_command "curl"; then
         _bootstrap_exec curl -fsSL "${url}" -o "${tmp}/ble.tar.xz" || return 1
     elif has_command "wget"; then
         _bootstrap_exec wget -qO "${tmp}/ble.tar.xz" "${url}" || return 1
     else
-        logc "    - {{RED}}ERROR:{{RESET}} {{BOLD}}curl{{RESET}} or {{BOLD}}wget{{RESET}} is needed to install ble.sh"
+        log_report "    - {{RED}}ERROR:{{RESET}} {{BOLD}}curl{{RESET}} or {{BOLD}}wget{{RESET}} is needed to install ble.sh"
         return 1
     fi
     _extract_tar_xz "${tmp}/ble.tar.xz" "${tmp}" || return 1
@@ -3655,7 +3681,7 @@ function _bootstrap_offer_zsh_history() {
     # Already set, but the calling shell started before that
     ! _startup_file_mentions 'SAVEHIST=' "${zshrc}" || return 0
 
-    logc "    - zsh does not save its history, so it can only suggest commands from the current session"
+    log_report "    - zsh does not save its history, so it can only suggest commands from the current session"
     confirm "Save zsh history in ~/.zsh_history?" || return 0
     _zsh_add_history_settings || BOOTSTRAP_FAILED+=("zsh history")
 }
@@ -3666,7 +3692,7 @@ function _bootstrap_offer_zsh_history() {
 # version means the caller runs zsh. zsh, as the caller or login shell, gets
 # zsh-autosuggestions, and Bash gets ble.sh.
 function bootstrap_step_suggestions() {
-    logc "\n{{BOLD}}13. History suggestions{{RESET}}"
+    log_report "\n{{BOLD}}13. History suggestions{{RESET}}"
     local -r version="${1:-}"
     local current
     current="$(login_shell)" || current=""
@@ -3674,38 +3700,38 @@ function bootstrap_step_suggestions() {
     if [ -z "${version}" ] || [ "${current##*/}" = zsh ]; then
         if zsh_suggestions_file > /dev/null ||
             _startup_file_mentions 'autosuggestions' "${ZDOTDIR:-${HOME}}/.zshrc" "${ZDOTDIR:-${HOME}}/.zpreztorc"; then
-            logc "    - {{BOLD}}zsh-autosuggestions{{RESET}} is already installed"
+            log_report "    - {{BOLD}}zsh-autosuggestions{{RESET}} is already installed"
         else
-            logc "    - {{BOLD}}{{GREEN}}zsh-autosuggestions{{RESET}} suggests commands from your history in grey as you type"
+            log_report "    - {{BOLD}}{{GREEN}}zsh-autosuggestions{{RESET}} suggests commands from your history in grey as you type"
             confirm "Install zsh-autosuggestions?" || return 0
             if ! install_zsh_suggestions; then
                 BOOTSTRAP_FAILED+=("zsh-autosuggestions")
                 return 0
             fi
             BOOTSTRAP_INSTALLED+=("zsh-autosuggestions")
-            logc "    - press {{BOLD}}Right arrow{{RESET}} to accept a suggestion"
+            log_report "    - press {{BOLD}}Right arrow{{RESET}} to accept a suggestion"
         fi
         _bootstrap_offer_zsh_history
         return 0
     fi
 
     if _startup_file_mentions 'ble\.sh|blesh' "${HOME}/.bashrc" "${HOME}/.bash_profile"; then
-        logc "    - {{BOLD}}ble.sh{{RESET}} is already set up in your Bash startup files"
+        log_report "    - {{BOLD}}ble.sh{{RESET}} is already set up in your Bash startup files"
         return 0
     fi
     if [ "${version%%.*}" -lt 4 ]; then
-        logc "    - {{DIM}}skipped: suggestions need Bash 4 or newer, and this is ${version}{{RESET}}"
+        log_report "    - {{DIM}}skipped: suggestions need Bash 4 or newer, and this is ${version}{{RESET}}"
         return 0
     fi
     local installed=0
     ! bash_suggestions_file > /dev/null || installed=1
     if [ "${installed}" -eq 1 ] && [ -f "${HOME}/.adaptive-suggestions" ]; then
-        logc "    - {{BOLD}}ble.sh{{RESET}} is already installed"
+        log_report "    - {{BOLD}}ble.sh{{RESET}} is already installed"
         return 0
     fi
 
-    logc "    - {{BOLD}}{{GREEN}}ble.sh{{RESET}} suggests commands from your history in grey as you type"
-    logc "      {{DIM}}it replaces Bash's line editor, and also adds syntax highlighting and completion menus{{RESET}}"
+    log_report "    - {{BOLD}}{{GREEN}}ble.sh{{RESET}} suggests commands from your history in grey as you type"
+    log_report "      {{DIM}}it replaces Bash's line editor, and also adds syntax highlighting and completion menus{{RESET}}"
     if [ "${installed}" -eq 1 ]; then
         confirm "Load the installed ble.sh in Bash?" || return 0
     else
@@ -3717,7 +3743,7 @@ function bootstrap_step_suggestions() {
         BOOTSTRAP_INSTALLED+=("ble.sh")
     fi
     if : > "${HOME}/.adaptive-suggestions"; then
-        logc "    - start a new shell to use it, then press {{BOLD}}Right arrow{{RESET}} to accept a suggestion"
+        log_report "    - start a new shell to use it, then press {{BOLD}}Right arrow{{RESET}} to accept a suggestion"
     else
         BOOTSTRAP_FAILED+=("ble.sh preference")
     fi
@@ -3740,8 +3766,8 @@ function adaptive_bootstrap_run() {
         where="${where} → $(distro)"
     fi
 
-    logc ""
-    logc "{{BOLD}}Host setup{{RESET}} for {{BOLD}}{{BLUE}}$(uname -n 2> /dev/null || hostname){{RESET}} {{DIM}}(${where}; package manager: $(host_pkg_manager || echo none)){{RESET}}"
+    log_report ""
+    log_report "{{BOLD}}Host setup{{RESET}} for {{BOLD}}{{BLUE}}$(uname -n 2> /dev/null || hostname){{RESET}} {{DIM}}(${where}; package manager: $(host_pkg_manager || echo none)){{RESET}}"
 
     _bootstrap_refresh_path
 

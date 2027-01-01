@@ -218,6 +218,10 @@ The `utils/color.sh` module provides RGB colorization and ANSI styles.
 
 Use `wrap_text` from [utils/text.sh](utils/text.sh) for all wrapping, and `terminal_columns` for the terminal's width. `wrap_text` splits words longer than 10 characters with a `-`, so pass `--keep-words` for paths, commands, URLs and names that people copy. Bootstrap output goes through `_bootstrap_wrap`, which does this and stops at 80 columns.
 
+- Print bootstrap status bullets with `log_report`, not `logc`, so they wrap and align with the bullet's text.
+- `confirm` wraps and indents its question only where `REPORT_PROMPT_INDENT` is set, as the bootstrap does.
+- Run quick commands that print sentences through `_bootstrap_output`, which indents and wraps what they print once they end. Leave installers, prompts and login links on the terminal.
+
 ### Testing
 
 The repository uses Vitest for automated tests and shell scripts for visual demos.
