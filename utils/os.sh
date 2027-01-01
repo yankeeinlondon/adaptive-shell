@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__OS_SH_LOADED:-}" ]] && declare -f "os" > /dev/null && return
-__OS_SH_LOADED=1
+[[ "${__OS_SH_LOADED:-}" == "71ca9fe6" ]] && declare -f "os" > /dev/null && return 0
+__OS_SH_LOADED="71ca9fe6"
 
 if [ -z "${ADAPTIVE_SHELL}" ] || [[ "${ADAPTIVE_SHELL}" == "" ]]; then
     UTILS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

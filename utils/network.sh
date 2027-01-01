@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - prevents re-execution when sourced multiple times
-[[ -n "${__NETWORK_SH_LOADED:-}" ]] && declare -f "list_network_interfaces" > /dev/null && return
-__NETWORK_SH_LOADED=1
+[[ "${__NETWORK_SH_LOADED:-}" == "29f98665" ]] && declare -f "list_network_interfaces" > /dev/null && return 0
+__NETWORK_SH_LOADED="29f98665"
 
 if [ -z "${ADAPTIVE_SHELL}" ] || [[ "${ADAPTIVE_SHELL}" == "" ]]; then
     UTILS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

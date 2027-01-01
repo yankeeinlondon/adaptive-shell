@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
-[[ -n "${__UTILS_SH_LOADED:-}" ]] && declare -f "is_numeric" > /dev/null && return
-__UTILS_SH_LOADED=1
+[[ "${__UTILS_SH_LOADED:-}" == "e9029809" ]] && declare -f "is_numeric" > /dev/null && return 0
+__UTILS_SH_LOADED="e9029809"
 
 if [ -z "${ADAPTIVE_SHELL:-}" ] || [[ "${ADAPTIVE_SHELL:-}" == "" ]]; then
     __UTILS_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

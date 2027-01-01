@@ -16,8 +16,8 @@ Source guards prevent a script from being sourced multiple times, which can caus
 #!/usr/bin/env bash
 
 # Source guard - must be BEFORE any other code
-[[ -n "${__MYSCRIPT_SH_LOADED:-}" ]] && return
-__MYSCRIPT_SH_LOADED=1
+[[ "${__MYSCRIPT_SH_LOADED:-}" == "1a2b3c4d" ]] && declare -f "my_function" > /dev/null && return 0
+__MYSCRIPT_SH_LOADED="1a2b3c4d"
 
 # Rest of script...
 ```
@@ -28,6 +28,8 @@ __MYSCRIPT_SH_LOADED=1
 2. **Use unique variable names** - Convention: `__FILENAME_SH_LOADED` (double underscore prefix)
 3. **Use `:-}` for safety** - Prevents errors if the variable is unset
 4. **Use `return`, not `exit`** - `return` exits the sourced script; `exit` would terminate the calling shell
+5. **Check one function of the same file** - A process that inherits only the variable then still loads the file
+6. **Keep the fingerprint current** - The value is a fingerprint of the names of the functions in the file. A shell that loaded an older version has another value and loads the file again, so it gets functions added since. After adding, renaming or removing a function, run `pnpm test tests/unit/source-guards.test.ts`. It fails with the new value to put in the guard
 
 ### Why Guards Return Early
 
@@ -146,8 +148,8 @@ Scripts that generate output when executed directly:
 #!/usr/bin/env bash
 
 # Source guard
-[[ -n "${__SYS_SH_LOADED:-}" ]] && return
-__SYS_SH_LOADED=1
+[[ "${__SYS_SH_LOADED:-}" == "1a2b3c4d" ]] && declare -f "report_sys" > /dev/null && return 0
+__SYS_SH_LOADED="1a2b3c4d"
 
 # Path setup
 if [ -z "${ADAPTIVE_SHELL}" ]; then
@@ -179,8 +181,8 @@ Scripts providing functions to other scripts:
 #!/usr/bin/env bash
 
 # Source guard
-[[ -n "${__TEXT_SH_LOADED:-}" ]] && return
-__TEXT_SH_LOADED=1
+[[ "${__TEXT_SH_LOADED:-}" == "1a2b3c4d" ]] && declare -f "lc" > /dev/null && return 0
+__TEXT_SH_LOADED="1a2b3c4d"
 
 # Path setup (minimal - just set ROOT/UTILS)
 # ...
@@ -246,12 +248,12 @@ logc "Status: {{GREEN}}OK{{RESET}}"
 # WRONG - initialization runs before guard
 source "${UTILS}/color.sh"
 
-[[ -n "${__MYSCRIPT_SH_LOADED:-}" ]] && return
-__MYSCRIPT_SH_LOADED=1
+[[ "${__MYSCRIPT_SH_LOADED:-}" == "1a2b3c4d" ]] && declare -f "my_function" > /dev/null && return 0
+__MYSCRIPT_SH_LOADED="1a2b3c4d"
 
 # CORRECT - guard first
-[[ -n "${__MYSCRIPT_SH_LOADED:-}" ]] && return
-__MYSCRIPT_SH_LOADED=1
+[[ "${__MYSCRIPT_SH_LOADED:-}" == "1a2b3c4d" ]] && declare -f "my_function" > /dev/null && return 0
+__MYSCRIPT_SH_LOADED="1a2b3c4d"
 
 source "${UTILS}/color.sh"
 ```

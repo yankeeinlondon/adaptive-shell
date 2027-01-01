@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 
-# Source guard - prevents re-execution when sourced multiple times. Add each new
-# function that adaptive.sh calls, or shells that loaded an older version of this
-# file will not get it when they source adaptive.sh again.
-[[ -n "${__ENV_SH_LOADED:-}" ]] && declare -f "append_to_path" "use_adaptive_editor_paths" "repair_shell_var" "warn_archived_ssh_keys" "warn_exported_secrets" "linked_node_bin_dir" > /dev/null && return
-__ENV_SH_LOADED=1
+# Source guard - prevents re-execution when sourced multiple times
+[[ "${__ENV_SH_LOADED:-}" == "4d064e55" ]] && declare -f "append_to_path" > /dev/null && return 0
+__ENV_SH_LOADED="4d064e55"
 
 # append_to_path <path>
 #

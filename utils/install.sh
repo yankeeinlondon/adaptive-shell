@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__INSTALL_SH_LOADED:-}" ]] && declare -f "install_on_macos" > /dev/null && return
-__INSTALL_SH_LOADED=1
+[[ "${__INSTALL_SH_LOADED:-}" == "4a3829f3" ]] && declare -f "install_on_macos" > /dev/null && return 0
+__INSTALL_SH_LOADED="4a3829f3"
 
 if [ -z "${ADAPTIVE_SHELL}" ] || [[ "${ADAPTIVE_SHELL}" == "" ]]; then
     UTILS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

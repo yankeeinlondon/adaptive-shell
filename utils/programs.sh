@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__PROGRAMS_SH_LOADED:-}" ]] && declare -f "editors" > /dev/null && return
-__PROGRAMS_SH_LOADED=1
+[[ "${__PROGRAMS_SH_LOADED:-}" == "1a24ab4f" ]] && declare -f "editors" > /dev/null && return 0
+__PROGRAMS_SH_LOADED="1a24ab4f"
 
 if [ -z "${ADAPTIVE_SHELL}" ] || [[ "${ADAPTIVE_SHELL}" == "" ]]; then
     UTILS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

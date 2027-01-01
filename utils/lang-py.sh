@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__LANG_PY_SH_LOADED:-}" ]] && declare -f "get_pyproject_toml" > /dev/null && return
-__LANG_PY_SH_LOADED=1
+[[ "${__LANG_PY_SH_LOADED:-}" == "84a77bc6" ]] && declare -f "get_pyproject_toml" > /dev/null && return 0
+__LANG_PY_SH_LOADED="84a77bc6"
 
 if [ -z "${ADAPTIVE_SHELL}" ] || [[ "${ADAPTIVE_SHELL}" == "" ]]; then
     UTILS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__CLI_SH_LOADED:-}" ]] && declare -f "cli_json" > /dev/null && return
-__CLI_SH_LOADED=1
+[[ "${__CLI_SH_LOADED:-}" == "f35e7bdf" ]] && declare -f "cli_json" > /dev/null && return 0
+__CLI_SH_LOADED="f35e7bdf"
 
 if [ -z "${ADAPTIVE_SHELL}" ] || [[ "${ADAPTIVE_SHELL}" == "" ]]; then
     UTILS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

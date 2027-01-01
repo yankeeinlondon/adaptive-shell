@@ -28,8 +28,8 @@
 # tests can override that one function and record what would have run.
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__BOOTSTRAP_SH_LOADED:-}" ]] && declare -f "adaptive_bootstrap_run" > /dev/null && return
-__BOOTSTRAP_SH_LOADED=1
+[[ "${__BOOTSTRAP_SH_LOADED:-}" == "e737b19b" ]] && declare -f "adaptive_bootstrap_run" > /dev/null && return 0
+__BOOTSTRAP_SH_LOADED="e737b19b"
 
 if [ -z "${ADAPTIVE_SHELL:-}" ] || [[ "${ADAPTIVE_SHELL:-}" == "" ]]; then
     UTILS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

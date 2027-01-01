@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__PROXMOX_OTHER_SH_LOADED:-}" ]] && declare -f "pve_version" > /dev/null && return
-__PROXMOX_OTHER_SH_LOADED=1
+[[ "${__PROXMOX_OTHER_SH_LOADED:-}" == "e235b9f4" ]] && declare -f "pve_version" > /dev/null && return 0
+__PROXMOX_OTHER_SH_LOADED="e235b9f4"
 
 # pve_version
 #

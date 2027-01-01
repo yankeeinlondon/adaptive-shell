@@ -4,8 +4,8 @@
 # The `proxmox.sh` file is for Proxmox Hosts
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__PVE_SH_LOADED:-}" ]] && declare -f "pve_api_get" > /dev/null && return
-__PVE_SH_LOADED=1
+[[ "${__PVE_SH_LOADED:-}" == "768c4167" ]] && declare -f "pve_api_get" > /dev/null && return 0
+__PVE_SH_LOADED="768c4167"
 
 if [ -z "${ADAPTIVE_SHELL}" ] || [[ "${ADAPTIVE_SHELL}" == "" ]]; then
     UTILS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__WEZTERM_SH_LOADED:-}" ]] && declare -f "above" > /dev/null && return
-__WEZTERM_SH_LOADED=1
+[[ "${__WEZTERM_SH_LOADED:-}" == "685d7fbe" ]] && declare -f "above" > /dev/null && return 0
+__WEZTERM_SH_LOADED="685d7fbe"
 
 if [ -z "${ADAPTIVE_SHELL}" ] || [[ "${ADAPTIVE_SHELL}" == "" ]]; then
     UTILS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

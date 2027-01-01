@@ -4,8 +4,8 @@
 # and its server. Nothing in this file changes the host.
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__REX_SH_LOADED:-}" ]] && declare -f "is_rex" > /dev/null && return
-__REX_SH_LOADED=1
+[[ "${__REX_SH_LOADED:-}" == "57cee57b" ]] && declare -f "is_rex" > /dev/null && return 0
+__REX_SH_LOADED="57cee57b"
 
 if [ -z "${ADAPTIVE_SHELL:-}" ]; then
     UTILS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

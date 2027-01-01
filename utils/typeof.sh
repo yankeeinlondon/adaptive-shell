@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - prevents re-execution when sourced multiple times
-[[ -n "${__TYPEOF_SH_LOADED:-}" ]] && declare -f "typeof" > /dev/null && return
-__TYPEOF_SH_LOADED=1
+[[ "${__TYPEOF_SH_LOADED:-}" == "c81ee0d9" ]] && declare -f "typeof" > /dev/null && return 0
+__TYPEOF_SH_LOADED="c81ee0d9"
 
 # Check for Bash 4.3+ features (namerefs and parameter transformation)
 # These features are required for advanced type checking functions

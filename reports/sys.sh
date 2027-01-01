@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__SYS_SH_LOADED:-}" ]] && return
-__SYS_SH_LOADED=1
+[[ "${__SYS_SH_LOADED:-}" == "3fd4669c" ]] && declare -f "report_sys" > /dev/null && return 0
+__SYS_SH_LOADED="3fd4669c"
 
 if [ -z "${ADAPTIVE_SHELL:-}" ] || [[ "${ADAPTIVE_SHELL:-}" == "" ]]; then
     REPORTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

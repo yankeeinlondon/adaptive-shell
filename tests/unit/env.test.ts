@@ -74,7 +74,7 @@ rm -rf "$home"`)
       const called = defined.filter(name => functions.includes(name))
       expect(called).toContain('warn_exported_secrets')
       for (const name of called) {
-        const result = runInShell(shell, `source ./utils/env.sh; unset -f ${name}; source ./utils/env.sh; typeset -f ${name} > /dev/null`)
+        const result = runInShell(shell, `source ./utils/env.sh; unset -f ${name}; __ENV_SH_LOADED=1; source ./utils/env.sh; typeset -f ${name} > /dev/null`)
         expect(result.code, name).toBe(0)
       }
     })

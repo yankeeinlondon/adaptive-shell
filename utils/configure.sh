@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__CONFIGURE_SH_LOADED:-}" ]] && declare -f "configure_git" > /dev/null && return
-__CONFIGURE_SH_LOADED=1
+[[ "${__CONFIGURE_SH_LOADED:-}" == "5f2951f3" ]] && declare -f "configure_git" > /dev/null && return 0
+__CONFIGURE_SH_LOADED="5f2951f3"
 
 if [ -z "${ADAPTIVE_SHELL}" ] || [[ "${ADAPTIVE_SHELL}" == "" ]]; then
     UTILS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

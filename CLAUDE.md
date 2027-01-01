@@ -157,6 +157,10 @@ The static analysis tool extracts the function signature and description.
 - Remaining lines become the description
 - Empty line after first line is automatically stripped
 
+### Source guards
+
+A source guard holds a fingerprint of the function names in its file, so that open shells with an older version load the file again. After adding, renaming or removing a function in a guarded file, run `pnpm test tests/unit/source-guards.test.ts` and put the value it reports in the guard. See [docs/how-to-do-good-sourcing.md](docs/how-to-do-good-sourcing.md).
+
 ### Variable Conventions
 
 - Use `ADAPTIVE_SHELL` and the existing `ROOT` and `UTILS` variables for script paths.

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__LANG_JS_SH_LOADED:-}" ]] && declare -f "file_exists" > /dev/null && return
-__LANG_JS_SH_LOADED=1
+[[ "${__LANG_JS_SH_LOADED:-}" == "90f1c97a" ]] && declare -f "get_package_json" > /dev/null && return 0
+__LANG_JS_SH_LOADED="90f1c97a"
 
 if [ -z "${ADAPTIVE_SHELL}" ] || [[ "${ADAPTIVE_SHELL}" == "" ]]; then
     UTILS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__INTERACTIVE_SH_LOADED:-}" ]] && declare -f "confirm" > /dev/null && return
-__INTERACTIVE_SH_LOADED=1
+[[ "${__INTERACTIVE_SH_LOADED:-}" == "3f267c2a" ]] && declare -f "confirm" > /dev/null && return 0
+__INTERACTIVE_SH_LOADED="3f267c2a"
 
 if [ -z "${ADAPTIVE_SHELL:-}" ] || [[ "${ADAPTIVE_SHELL:-}" == "" ]]; then
     UTILS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

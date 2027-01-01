@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - prevents re-execution when sourced multiple times
-[[ -n "${__EMPTY_SH_LOADED:-}" ]] && declare -f "is_empty" > /dev/null && return
-__EMPTY_SH_LOADED=1
+[[ "${__EMPTY_SH_LOADED:-}" == "72688edd" ]] && declare -f "is_empty" > /dev/null && return 0
+__EMPTY_SH_LOADED="72688edd"
 
 # not_empty() <test>
 # 

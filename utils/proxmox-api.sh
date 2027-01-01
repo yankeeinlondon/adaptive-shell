@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__PROXMOX_API_SH_LOADED:-}" ]] && declare -f "pve_lxc_containers" > /dev/null && return
-__PROXMOX_API_SH_LOADED=1
+[[ "${__PROXMOX_API_SH_LOADED:-}" == "a35728fb" ]] && declare -f "pve_lxc_containers" > /dev/null && return 0
+__PROXMOX_API_SH_LOADED="a35728fb"
 
 if [ -z "${ADAPTIVE_SHELL}" ] || [[ "${ADAPTIVE_SHELL}" == "" ]]; then
     UTILS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

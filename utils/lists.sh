@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__LISTS_SH_LOADED:-}" ]] && declare -f "list_contains_ref" > /dev/null && return
-__LISTS_SH_LOADED=1
+[[ "${__LISTS_SH_LOADED:-}" == "8d7c89ce" ]] && declare -f "list_contains_ref" > /dev/null && return 0
+__LISTS_SH_LOADED="8d7c89ce"
 
 if [ -z "${ADAPTIVE_SHELL}" ] || [[ "${ADAPTIVE_SHELL}" == "" ]]; then
     UTILS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

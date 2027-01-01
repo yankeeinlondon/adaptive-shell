@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - prevents re-execution when sourced multiple times
-[[ -n "${__ERRORS_SH_LOADED:-}" ]] && declare -f "error_handler" > /dev/null && return
-__ERRORS_SH_LOADED=1
+[[ "${__ERRORS_SH_LOADED:-}" == "4ecce3b5" ]] && declare -f "error_handler" > /dev/null && return 0
+__ERRORS_SH_LOADED="4ecce3b5"
 
 # Error Handling Utilities
 

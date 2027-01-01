@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__COLOR_SH_LOADED:-}" ]] && declare -f "colorize" > /dev/null && return
-__COLOR_SH_LOADED=1
+[[ "${__COLOR_SH_LOADED:-}" == "37991529" ]] && declare -f "colorize" > /dev/null && return 0
+__COLOR_SH_LOADED="37991529"
 
 if [ -z "${ADAPTIVE_SHELL:-}" ] || [[ "${ADAPTIVE_SHELL:-}" == "" ]]; then
     UTILS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

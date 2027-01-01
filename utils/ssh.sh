@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__SSH_SH_LOADED:-}" ]] && declare -f "get_ssh_hosts" > /dev/null && return
-__SSH_SH_LOADED=1
+[[ "${__SSH_SH_LOADED:-}" == "043df509" ]] && declare -f "get_ssh_hosts" > /dev/null && return 0
+__SSH_SH_LOADED="043df509"
 
 if [ -z "${ADAPTIVE_SHELL}" ] || [[ "${ADAPTIVE_SHELL}" == "" ]]; then
     UTILS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
