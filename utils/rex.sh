@@ -69,6 +69,59 @@ function _rex_mac_service() {
     [ -n "${label}" ] && launchctl print "gui/$(id -u)/${label}" 2> /dev/null
 }
 
+# _mac_opens_at_login <bundle_id>
+#
+# Returns 0 when the app is among the Login Items of this macOS account, 1 when
+# it is not, and 2 when the list could not be read.
+#
+# This reads the list through LaunchServices. Asking System Events or `sfltool`
+# would wait for the user to grant a permission.
+function _mac_opens_at_login() {
+    local -r bundle_id="${1:?bundle id missing in call to _mac_opens_at_login}"
+    has_command "osascript" || return 2
+    # shellcheck disable=SC2016
+    case "$(osascript -l JavaScript -e '
+        ObjC.import("Foundation");
+        ObjC.import("CoreServices");
+        ObjC.bindFunction("LSSharedFileListCreate", ["id", ["void*", "id", "void*"]]);
+        ObjC.bindFunction("LSSharedFileListCopySnapshot", ["id", ["id", "void*"]]);
+        ObjC.bindFunction("LSSharedFileListItemCopyResolvedURL", ["id", ["id", "unsigned int", "void*"]]);
+        function run(argv) {
+            const list = $.LSSharedFileListCreate(null, $("com.apple.LSSharedFileList.SessionLoginItems"), null);
+            if (list.isNil()) return "unknown";
+            const items = $.LSSharedFileListCopySnapshot(list, null);
+            if (items.isNil()) return "unknown";
+            for (let i = 0; i < items.count; i++) {
+                // 3: show no dialogs and mount no volumes
+                const url = $.LSSharedFileListItemCopyResolvedURL(items.objectAtIndex(i), 3, null);
+                if (url.isNil()) continue;
+                const bundle = $.NSBundle.bundleWithURL(url);
+                if (!bundle.isNil() && ObjC.unwrap(bundle.bundleIdentifier) === argv[0]) return "yes";
+            }
+            return "no";
+        }' "${bundle_id}" 2> /dev/null < /dev/null)" in
+        yes) return 0 ;;
+        no) return 1 ;;
+        *) return 2 ;;
+    esac
+}
+
+# rex_app_opens_at_login
+#
+# Returns 0 when macOS opens the Rex app, which starts the Rex server, at
+# login, 1 when it does not, and 2 when that could not be read.
+function rex_app_opens_at_login() {
+    _mac_opens_at_login "com.superlogical.rex"
+}
+
+# _rex_app_enables_tailscale
+#
+# Returns true when the Rex app on macOS turns Tailscale on in its server.
+function _rex_app_enables_tailscale() {
+    has_command "defaults" &&
+        [ "$(defaults read com.superlogical.rex rex.server.tailnet-enabled 2> /dev/null)" = "1" ]
+}
+
 # _rex_service
 #
 # Prints which service manager runs the Rex server: `user` or `system` for
@@ -183,17 +236,24 @@ function runs_rex_server_with_tailscale() {
 # command. A server now on a tailnet must also start with Tailscale on, since
 # `rex server tailscale on` only lasts until the server stops.
 #
+# On macOS the Rex app starts the server, so there the app has to open at login
+# and its settings decide about Tailscale.
+#
 # An enabled `rex.socket` is not enough, although `rex server install` stops
 # there: the server then waits for the first local `rex` command and cannot be
 # reached from other machines.
 function rex_server_starts_with_machine() {
     local service
+    if is_mac; then
+        rex_app_opens_at_login || return 1
+        _rex_app_enables_tailscale || ! runs_rex_server_with_tailscale
+        return
+    fi
     service="$(_rex_service)" || return 1
     case "${service}" in
         user) _rex_user_systemctl -q is-enabled rex.service && _rex_lingers ;;
         system) systemctl -q is-enabled rex.service 2> /dev/null ;;
         openrc) _rex_openrc_enabled ;;
-        launchd) _rex_mac_service | grep -qiE 'runatload|keepalive' ;;
         windows) _rex_windows_service | grep -q '^Auto ' ;;
         *) return 1 ;;
     esac || return 1

@@ -238,11 +238,84 @@ ExecStart=/usr/bin/rex server run --log-format text --tailscale --tailscale-host
     expect(result.calls.some(call => call.includes(command))).toBe(false)
   })
 
-  it('leaves macOS a follow-up because the Rex app runs the server there', () => {
-    const result = runRexStep('', { host: 'mac', env: { ADAPTIVE_PKG_MANAGER: 'brew' } })
+  describe('on macOS, where only the user can make the Rex app open at login', () => {
+    const MAC_HOST = `
+_rex_mac_service() { echo 'state = running'; }
+osascript() { echo "$LOGIN_ITEM"; }
+defaults() { echo "$APP_TAILSCALE"; }
+LOGIN_ITEM=no APP_TAILSCALE=0
+`
+    const runOnMac = (setup: string, commands = ['rex', 'osascript', 'defaults']) =>
+      runRexStep(`${MAC_HOST}\n${setup}`, { host: 'mac', commands, env: { ADAPTIVE_PKG_MANAGER: 'brew' } })
 
-    expect(result.stdout).toContain('TODO: open the Rex app')
-    expect(result.stdout).toMatch(/^INSTALLED: $/m)
+    it.each([
+      ['is not a login item', 'LOGIN_ITEM=no', 'Rex does not open at login', 'TODO: turn on'],
+      ['cannot be checked', 'LOGIN_ITEM=', "couldn't check whether Rex opens at login", 'TODO: make sure']
+    ])('warns without asking when the app %s', (_label, setup, warning, todo) => {
+      const result = runOnMac(setup)
+
+      expect(result.stderr).toContain(warning)
+      expect(result.stdout).toContain(todo)
+      expect(result.stdout).toContain('Open Rex at login')
+      expect(result.stdout).not.toContain('ASKED')
+      expect(result.calls).toEqual([])
+    })
+
+    it('does not ask when the app runs but rex is not on PATH', () => {
+      const result = runOnMac('', ['osascript', 'defaults'])
+
+      expect(result.stdout).toContain('TODO: turn on')
+      expect(result.stdout).not.toContain('ASKED')
+    })
+
+    it('has no follow-up when the app opens at login', () => {
+      const result = runOnMac('LOGIN_ITEM=yes')
+
+      expect(result.stderr).toContain('Rex opens at login')
+      expect(result.stdout).not.toContain('ASKED')
+      expect(result.stdout).toMatch(/^TODO: $/m)
+    })
+
+    it.each([
+      ['warns when the app would not turn Tailscale back on', 0, /^TODO: turn Tailscale on/m],
+      ['accepts a node that the app turns on', 1, /^TODO: $/m]
+    ])('%s', (_label, enabled, todo) => {
+      expect(runOnMac(`LOGIN_ITEM=yes NODE=box APP_TAILSCALE=${enabled}`).stdout).toMatch(todo)
+    })
+
+    it('only asks about the install, which it can do itself', () => {
+      const result = runOnMac(
+        `_rex_mac_service() { return 1; }
+eval "mac_$(declare -f _bootstrap_exec)"
+_bootstrap_exec() { mac__bootstrap_exec "$@" || return; [ "$1" != brew ] || MOCK_COMMANDS="$MOCK_COMMANDS rex "; }`,
+        ['osascript', 'defaults']
+      )
+
+      expect(result.stdout.match(/^ASKED: .*$/gm)).toEqual(['ASKED: Install the Rex server?'])
+      expect(result.calls).toEqual(['brew install --cask rex-app'])
+      expect(result.stdout).toContain('TODO: turn on')
+    })
+
+    it.each([
+      ['yes', 0, 0],
+      ['no', 0, 1],
+      ['', 0, 1]
+    ])('rex_server_starts_with_machine() with login item "%s"', (item, tailscale, expectedCode) => {
+      const result = runOnFakeHost(
+        `${MAC_HOST}\nLOGIN_ITEM=${item} APP_TAILSCALE=${tailscale}\nrex_server_starts_with_machine`,
+        { host: 'mac', commands: ['rex', 'osascript', 'defaults'] }
+      )
+
+      expect(result.code).toBe(expectedCode)
+    })
+
+    it.skipIf(process.platform !== 'darwin')('reads the real login items without a permission prompt', () => {
+      const result = runInShell('bash', `export ADAPTIVE_SHELL="${process.cwd()}"
+source "$ADAPTIVE_SHELL/utils/rex.sh"
+_mac_opens_at_login com.example.not-an-app`)
+
+      expect(result.code).toBe(1)
+    })
   })
 
   it('passes the Tailscale flags to the Windows service', () => {

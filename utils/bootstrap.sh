@@ -3403,10 +3403,36 @@ function _rex_join_tailnet() {
     fi
 }
 
+# _bootstrap_report_rex_mac
+#
+# Warns when the Rex server would not start with this Mac. The Rex app runs the
+# server on macOS and only its user can change that, so nothing is offered.
+function _bootstrap_report_rex_mac() {
+    local rc=0
+    rex_app_opens_at_login || rc=$?
+    case "${rc}" in
+        0) _ssh_ok "Rex opens at login, which starts its server" ;;
+        1)
+            _ssh_warn "Rex does not open at login, so its server does not start with this Mac; only you can turn this on"
+            _ssh_next "turn on {{BOLD}}Open Rex at login{{RESET}} in the settings of the Rex app"
+            ;;
+        *)
+            _ssh_warn "couldn't check whether Rex opens at login, which starts its server; only you can turn this on"
+            _ssh_next "make sure {{BOLD}}Open Rex at login{{RESET}} is on in the settings of the Rex app"
+            ;;
+    esac
+
+    if runs_rex_server_with_tailscale && ! _rex_app_enables_tailscale; then
+        _ssh_warn "Rex's Tailscale node is on, but goes off when the server stops; only you can change this"
+        _ssh_next "turn Tailscale on in the settings of the Rex app"
+    fi
+}
+
 # configure_rex_server [node]
 #
 # Sets the Rex server up to start with the machine, with a Tailscale node when
-# a name for it is given. Returns 2 when a follow-up is left to the user.
+# a name for it is given. Returns 2 when a follow-up is left to the user, which
+# is always the case on macOS.
 function configure_rex_server() {
     local -r node="${1:-}"
     local service
@@ -3424,8 +3450,7 @@ function configure_rex_server() {
         return 0
     fi
     if is_mac; then
-        _ssh_next "open the Rex app, which runs the server on macOS, and add it to Login Items in System Settings"
-        [ -z "${node}" ] || _ssh_next "turn Tailscale on in the Rex app and name the node ${node}"
+        _bootstrap_report_rex_mac
         return 2
     fi
     if ! has_command "systemctl"; then
@@ -3483,11 +3508,16 @@ function _bootstrap_setup_rex() {
 # bootstrap_step_rex
 #
 # Step 11: in a Rex session, offers to install the Rex server or to make an
-# installed one start with the machine.
+# installed one start with the machine. On macOS, only installing is offered.
 function bootstrap_step_rex() {
     log_report "\n{{BOLD}}11. Rex{{RESET}}"
     if ! is_rex; then
         _ssh_note "skipped: this is not a Rex session"
+        return 0
+    fi
+    # The app can run while `rex` is not on PATH
+    if is_mac && { rex_installed || runs_rex_server; }; then
+        _bootstrap_report_rex_mac
         return 0
     fi
     if rex_server_starts_with_machine; then
@@ -3503,8 +3533,10 @@ function bootstrap_step_rex() {
             return 0
         fi
         confirm "Install the Rex server?" || return 0
-        name="$(_rex_node_name)"
-        ! confirm "Give it its own Tailscale node, ${name}?" || node="${name}"
+        if ! is_mac; then
+            name="$(_rex_node_name)"
+            ! confirm "Give it its own Tailscale node, ${name}?" || node="${name}"
+        fi
         if ! install_rex_for_host; then
             _ssh_fail "couldn't install Rex"
             BOOTSTRAP_FAILED+=("couldn't install Rex")
