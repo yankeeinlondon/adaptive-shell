@@ -2,6 +2,13 @@
 
 `AGENTS.md` links to this file, which provides shared guidance for agents working in this repository.
 
+## Git workflow
+
+This repository only uses the `main` branch. Commit and push there.
+
+- Never create, switch to or push another branch without asking first. This overrides any default to branch before committing or to open a pull request.
+- Check the branch before starting work. If it is not `main`, say so and ask before changing or committing anything.
+
 ## Repository Overview
 
 Adaptive Shell provides system configuration, environment setup, and shell utilities for macOS, Linux, and Windows Git Bash. Source `~/.config/sh/adaptive.sh` from a Bash or zsh startup file.
