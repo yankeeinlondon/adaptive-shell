@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 
 # Source guard - must be BEFORE path setup to prevent re-execution
-[[ -n "${__LOGGING_SH_LOADED:-}" ]] && declare -f "log" > /dev/null && return
+if [[ -n "${__LOGGING_SH_LOADED:-}" ]] && declare -f log > /dev/null && declare -f log_report > /dev/null; then
+    return 0
+fi
 __LOGGING_SH_LOADED=1
 
 if [ -z "${ADAPTIVE_SHELL}" ] || [[ "${ADAPTIVE_SHELL}" == "" ]]; then

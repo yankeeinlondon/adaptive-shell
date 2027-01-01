@@ -255,6 +255,8 @@ function adaptive_bootstrap() {
     if declare -f load_zsh_suggestions > /dev/null 2>&1; then
         load_zsh_suggestions
     fi
+    # Refresh logging helpers when bootstrap runs in an older shell.
+    source "${ADAPTIVE_SHELL}/utils/logging.sh"
     _adaptive_prompt_edit --offer || rc=1
     _adaptive_report_cmd_e
     logc "\n{{DIM}}- run {{BOLD}}{{BLUE}}adaptive_bootstrap{{RESET}}{{DIM}} at any time to go through these questions again{{RESET}}"
