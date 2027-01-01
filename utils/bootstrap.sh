@@ -260,6 +260,13 @@ function _bootstrap_refresh_path() {
         dirs+=("${node_dir}")
     fi
 
+    if node_dir="$(linked_node_bin_dir)"; then
+        case ":${PATH}:" in
+            *":${node_dir}:"*) ;;
+            *) PATH="${PATH}:${node_dir}" ;;
+        esac
+    fi
+
     for dir in "${dirs[@]}"; do
         if [ -d "${dir}" ]; then
             case ":${PATH}:" in

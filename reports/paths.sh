@@ -65,6 +65,9 @@ function paths_for_env() {
         paths+=("Bun" "$(has_path "${bun_dir}")" "${bun_dir}")
     fi
 
+    if node_dir="$(linked_node_bin_dir)" && ! has_path "${node_dir}" > /dev/null; then
+        paths+=("npm" "false" "${node_dir}")
+    fi
     if node_dir="$(windows_node_bin_dir)" && [ -d "${node_dir}" ]; then
         paths+=("Node.js" "$(has_path "${node_dir}")" "${node_dir}")
     fi

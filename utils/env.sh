@@ -3,7 +3,7 @@
 # Source guard - prevents re-execution when sourced multiple times. Add each new
 # function that adaptive.sh calls, or shells that loaded an older version of this
 # file will not get it when they source adaptive.sh again.
-[[ -n "${__ENV_SH_LOADED:-}" ]] && declare -f "append_to_path" "use_adaptive_editor_paths" "repair_shell_var" "warn_archived_ssh_keys" "warn_exported_secrets" > /dev/null && return
+[[ -n "${__ENV_SH_LOADED:-}" ]] && declare -f "append_to_path" "use_adaptive_editor_paths" "repair_shell_var" "warn_archived_ssh_keys" "warn_exported_secrets" "linked_node_bin_dir" > /dev/null && return
 __ENV_SH_LOADED=1
 
 # append_to_path <path>
@@ -44,6 +44,23 @@ function bun_bin_dir() {
         bun_home="$(cygpath -u "${BUN_INSTALL:-${USERPROFILE:-${HOME}}/.bun}")" || return 1
     fi
     printf '%s/bin\n' "${bun_home}"
+}
+
+# linked_node_bin_dir
+#
+# A symlink to Node can leave npm's global tools beside the real binary
+# outside PATH. Find them without starting npm on every shell startup.
+function linked_node_bin_dir() {
+    local node_bin target
+    node_bin="$(command -v node)" || return 1
+    [ -L "${node_bin}" ] && has_command readlink || return 1
+    target="$(readlink "${node_bin}")" || return 1
+    case "${target}" in
+        /*) ;;
+        *) target="${node_bin%/*}/${target}" ;;
+    esac
+    [ -x "${target%/*}/npm" ] || return 1
+    (CDPATH='' cd -P "${target%/*}" && pwd)
 }
 
 # windows_node_bin_dir
