@@ -1,6 +1,7 @@
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import { describe, expect, it } from 'vitest'
+import { runInShell } from '../helpers'
 import { REPO_ROOT, runBootstrap } from '../helpers/bootstrap'
 
 const plain = (output: string) => output.replace(/\x1b\[[0-9;]*m/g, '')
@@ -19,6 +20,14 @@ describe('bootstrap report wrapping', () => {
     expect(report('log_report "    {{DIM}}•{{RESET}} one two three four five six seven"').stderr).toBe(
       '    • one two three four five\n      six seven\n'
     )
+  })
+
+  it.each(['bash', 'zsh'] as const)('works in a %s that loaded an older text.sh', (shell) => {
+    const result = runInShell(
+      shell,
+      'source ./utils/text.sh; unset -f wrap_text terminal_columns; log_report "    - one"'
+    )
+    expect(plain(result.stderr)).toBe('- one')
   })
 
   it('keeps blank lines before a heading', () => {

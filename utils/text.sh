@@ -12,8 +12,12 @@ else
     UTILS="${ROOT}/utils"
 fi
 
-# Guard to prevent circular dependencies
-[[ -n "${__TEXT_SH_LOADED:-}" ]] && declare -f "lc" > /dev/null && return
+# Guard to prevent circular dependencies. A shell that loaded an older version of
+# this file lacks the wrapping helpers, so it loads the file again.
+if [[ -n "${__TEXT_SH_LOADED:-}" ]] && declare -f lc > /dev/null \
+    && declare -f wrap_text > /dev/null && declare -f terminal_columns > /dev/null; then
+    return 0
+fi
 __TEXT_SH_LOADED=1
 
 # shellcheck source="./logging.sh"
