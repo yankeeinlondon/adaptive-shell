@@ -214,6 +214,10 @@ The `utils/color.sh` module provides RGB colorization and ANSI styles.
 - Background-only functions: `bg_*` (e.g., `bg_light_blue`, `bg_dark_gray`)
 - Use `remove_colors` to unset all color variables
 
+### Text wrapping
+
+Use `wrap_text` from [utils/text.sh](utils/text.sh) for all wrapping, and `terminal_columns` for the terminal's width. `wrap_text` splits words longer than 10 characters with a `-`, so pass `--keep-words` for paths, commands, URLs and names that people copy. Bootstrap output goes through `_bootstrap_wrap`, which does this and stops at 80 columns.
+
 ### Testing
 
 The repository uses Vitest for automated tests and shell scripts for visual demos.

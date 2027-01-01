@@ -39,7 +39,7 @@ function report_about() {
 
     CUSTOM_DESC="$(colorize "${MACHINE_DESCi:-"${DESC}"}")"
 
-    DESC="$(newline_on_word_boundary "${CUSTOM_DESC:-${DEFAULT_DESC}}")"
+    DESC="$(wrap_text -- "${CUSTOM_DESC:-${DEFAULT_DESC}}")"
 
     if is_linux; then
         OS_NAME="$(strip_after "/" "$(distro)")"

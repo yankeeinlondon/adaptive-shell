@@ -289,218 +289,193 @@ function indent() {
 }
 
 
-# newline_on_word_boundary <content> [length]
+# terminal_columns
 #
-# Splits the content onto a new line when the character length
-# reaches <length> but doesn't split until a word boundary is found.
-# If length is not provided, defaults to terminal columns minus 5.
-# Preserves escape codes like ${DIM}, ${ITALIC}, ${RESET}, etc.
-function newline_on_word_boundary() {
-    local -r content="${1:-}"
-    local len="${2:-}"
-
-    # Handle empty content early
-    if [[ -z "$content" ]]; then
-        debug "newline_on_word_boundary()" "received empty content"
-        echo ""
-        return 0
+# Prints the number of columns of the current terminal. COLUMNS wins when set;
+# child processes rarely inherit it, so they ask the terminal itself. Prints 80
+# when there is no terminal.
+function terminal_columns() {
+    local cols="${COLUMNS:-}"
+    if ! [[ "${cols}" =~ ^[1-9][0-9]*$ ]]; then
+        cols="$( { stty size < /dev/tty; } 2> /dev/null)"
+        cols="${cols##* }"
     fi
+    [[ "${cols}" =~ ^[1-9][0-9]*$ ]] || cols=80
+    printf '%s\n' "${cols}"
+}
 
-    # If no length provided, calculate default from terminal columns minus 5
-    if [[ -z "$len" ]]; then
-        if [[ -n "${COLUMNS:-}" ]]; then
-            len=$((COLUMNS - 5))
-            debug "newline_on_word_boundary()" "using COLUMNS env var: $len"
-        else
-            # Try OSC/CSI query to get terminal size directly
-            local cols=""
-            if [[ -t 1 ]]; then
-                # Save terminal state
-                local old_state
-                old_state=$(stty -g 2>/dev/null)
-                if [[ -n "$old_state" ]]; then
-                    # Request terminal size using CSI 18 t sequence
-                    stty -echo -icanon time 0 min 0 2>/dev/null
-                    printf '\e[18t' >/dev/tty
-
-                    # Read response with timeout (format: ESC[8;rows;colst)
-                    local response=""
-                    local char=""
-                    local count=0
-                    while IFS= read -r -n1 -t 0.1 char 2>/dev/null && [[ $count -lt 50 ]]; do
-                        response="${response}${char}"
-                        [[ "$char" == "t" ]] && break
-                        count=$((count + 1))
-                    done </dev/tty
-
-                    # Restore terminal state
-                    stty "$old_state" 2>/dev/null
-
-                    # Parse response: ESC[8;rows;colst
-                    if [[ "$response" =~ \[8\;[0-9]+\;([0-9]+)t ]]; then
-                        cols="${BASH_REMATCH[1]}"
-                        debug "newline_on_word_boundary()" "got columns from OSC query: $cols"
-                    fi
-                fi
-            fi
-
-            # Fallback to tput if OSC query didn't work
-            if [[ -z "$cols" ]] && command -v tput >/dev/null 2>&1; then
-                cols=$(tput cols 2>/dev/null)
-                debug "newline_on_word_boundary()" "got columns from tput: $cols"
-            fi
-
-            # Use discovered columns or fallback to 75
-            if [[ -n "$cols" && "$cols" =~ ^[0-9]+$ && "$cols" -gt 5 ]]; then
-                len=$((cols - 5))
-            else
-                len=75  # Fallback to 80 columns - 5
-                debug "newline_on_word_boundary()" "using hard-coded fallback: $len"
-            fi
-        fi
-    fi
-
-    # Validate length parameter
-    if ! [[ "$len" =~ ^[0-9]+$ ]] || [[ "$len" -le 0 ]]; then
-        error "newline_on_word_boundary()" "length must be a positive number, received: $len" 2
-        return 2
-    fi
-
-    # Process character by character, respecting newlines and escape sequences
-    local result=""
-    local current_line=""
-    local -i pos=0
-    local last_word_boundary_pos=-1  # Position of last space/tab in current line
-    local last_word_boundary_content=""  # Content up to last word boundary
-
-    while [[ $pos -lt ${#content} ]]; do
-        local char="${content:$pos:1}"
-
-        # Handle newlines - output current line and reset
-        if [[ "$char" == $'\n' ]]; then
-            if [[ -n "$result" || -n "$current_line" ]]; then
-                if [[ -n "$result" ]]; then
-                    result="${result}"$'\n'
-                fi
-                result="${result}${current_line}"
-            fi
-            current_line=""
-            last_word_boundary_pos=-1
-            last_word_boundary_content=""
-            pos=$((pos + 1))
-            continue
-        fi
-
-        # Handle escape sequences - add them to current line without affecting width
-        if [[ "$char" == $'\x1b' ]]; then
-            local seq_start=$pos
-            pos=$((pos + 1))
-
-            if [[ $pos -lt ${#content} ]]; then
-                local next_char="${content:$pos:1}"
-
-                if [[ "$next_char" == '[' ]]; then
-                    # CSI sequence
-                    pos=$((pos + 1))
-                    while [[ $pos -lt ${#content} ]]; do
-                        local seq_char="${content:$pos:1}"
-                        pos=$((pos + 1))
-                        [[ "$seq_char" =~ [A-Za-z~@] ]] && break
-                    done
-                elif [[ "$next_char" == ']' ]]; then
-                    # OSC sequence
-                    pos=$((pos + 1))
-                    while [[ $pos -lt ${#content} ]]; do
-                        local seq_char="${content:$pos:1}"
-                        if [[ "$seq_char" == $'\x07' ]]; then
-                            pos=$((pos + 1))
-                            break
-                        elif [[ "$seq_char" == $'\x1b' && $((pos + 1)) -lt ${#content} && "${content:$((pos + 1)):1}" == $'\\' ]]; then
-                            pos=$((pos + 2))
-                            break
-                        fi
-                        pos=$((pos + 1))
-                    done
-                else
-                    # Other escape sequence
-                    pos=$((pos + 1))
-                fi
-            fi
-
-            # Add the entire escape sequence to current line
-            current_line="${current_line}${content:$seq_start:$((pos - seq_start))}"
-            continue
-        fi
-
-        # Handle word boundaries (space or tab)
-        if [[ "$char" == ' ' || "$char" == $'\t' ]]; then
-            current_line="${current_line}${char}"
-            # Mark this as a potential break point
-            last_word_boundary_pos=${#current_line}
-            last_word_boundary_content="$current_line"
-            pos=$((pos + 1))
-
-            # Check if we've exceeded the width AFTER adding this space/tab
-            local -i current_width
-            current_width=$(char_width "$current_line")
-            if [[ $current_width -gt $len ]]; then
-                # We need to break, but we have a word boundary
-                # Break at the last word boundary before this one if available
-                if [[ -n "$last_word_boundary_content" ]]; then
-                    if [[ -n "$result" ]]; then
-                        result="${result}"$'\n'
-                    fi
-                    # Trim trailing space from the line we're outputting
-                    local trimmed="${last_word_boundary_content% }"
-                    trimmed="${trimmed%$'\t'}"
-                    result="${result}${trimmed}"
-                    # Start new line with everything after the boundary
-                    current_line="${current_line:$last_word_boundary_pos}"
-                    last_word_boundary_pos=-1
-                    last_word_boundary_content=""
-                fi
-            fi
-            continue
-        fi
-
-        # Regular character - add to current line
-        current_line="${current_line}${char}"
-        pos=$((pos + 1))
-
-        # Check if we've exceeded the width
-        local -i current_width
-        current_width=$(char_width "$current_line")
-        if [[ $current_width -gt $len ]]; then
-            # We've exceeded width - need to find a word boundary to break at
-            if [[ $last_word_boundary_pos -gt 0 ]]; then
-                # We have a word boundary - break there
-                if [[ -n "$result" ]]; then
-                    result="${result}"$'\n'
-                fi
-                # Trim trailing space/tab from the line we're outputting
-                local trimmed="${last_word_boundary_content% }"
-                trimmed="${trimmed%$'\t'}"
-                result="${result}${trimmed}"
-                # Start new line with everything after the boundary
-                current_line="${current_line:$last_word_boundary_pos}"
-                last_word_boundary_pos=-1
-                last_word_boundary_content=""
-            fi
-            # If no word boundary found, keep accumulating (single long word)
-        fi
+# wrap_text [--max <columns>] [--first <prefix>] [--next <prefix>] [--keep-words] <text>
+#
+# Prints the text wrapped to the width of the terminal, or to `--max` columns
+# when that is narrower. This is the one place that wraps text.
+#
+# - Lines break after a space, tab, `;` or newline. Blanks at a break are
+#   dropped; other blanks are kept, so aligned columns stay aligned.
+# - A word of up to 10 characters is never split. A longer one that does not
+#   fit is split after 8 characters with a `-`. When the rest is wider than a
+#   whole line, it fills each line and is split again.
+# - `--keep-words` never splits a word. Use it for text that people copy, such
+#   as paths, commands and URLs. A word wider than the line then overflows.
+# - `--first` goes before the first line and `--next` before the others. Both
+#   count toward the width.
+# - Escape sequences and `{{TAG}}` markers take no width and are never split.
+#   Tabs count as TAB_WIDTH columns (default 4).
+function wrap_text() {
+    local max="" first="" next="" keep=0 width
+    while [ "$#" -gt 0 ]; do
+        case "${1}" in
+            --max) max="${2:-}"; shift ;;
+            --first) first="${2:-}"; shift ;;
+            --next) next="${2:-}"; shift ;;
+            --keep-words) keep=1 ;;
+            --) shift; break ;;
+            *) break ;;
+        esac
+        shift
     done
 
-    # Output any remaining content
-    if [[ -n "$current_line" ]]; then
-        if [[ -n "$result" ]]; then
-            result="${result}"$'\n'
+    width="$(terminal_columns)"
+    if [ -n "${max}" ]; then
+        if ! [[ "${max}" =~ ^[1-9][0-9]*$ ]]; then
+            error "wrap_text: --max must be a positive number, received: ${max}" 2
+            return 2
         fi
-        result="${result}${current_line}"
+        [ "${max}" -ge "${width}" ] || width="${max}"
     fi
 
-    debug "newline_on_word_boundary()" "split content to max width $len"
-    echo "$result"
-    return 0
+    # The C locale makes every awk count bytes, so characters are put together
+    # from their UTF-8 bytes here. ENVIRON, unlike -v, keeps backslashes.
+    LC_ALL=C WRAP_FIRST="${first}" WRAP_NEXT="${next}" \
+        awk -v width="${width}" -v keep="${keep}" -v tab="${TAB_WIDTH:-4}" '
+        # Splits text into atoms: characters, and sequences that take no width
+        function scan(text,  i, j, n, c, d) {
+            count = 0
+            n = length(text)
+            for (i = 1; i <= n; i = j) {
+                c = substr(text, i, 1)
+                d = substr(text, i + 1, 1)
+                j = i + 1
+                size[++count] = 1
+                if (c == "\033") {
+                    size[count] = 0
+                    j = i + 2
+                    if (d == "[") {
+                        while (j <= n && substr(text, j, 1) !~ /[@-~]/) j++
+                        j++
+                    } else if (d == "]") {
+                        while (j <= n) {
+                            if (substr(text, j, 1) == "\007") { j++; break }
+                            if (substr(text, j, 1) == "\033") { j += 2; break }
+                            j++
+                        }
+                    }
+                } else if (c == "{" && d == "{") {
+                    if (match(substr(text, i, 40), /^[{][{][A-Z_]+[}][}]/)) {
+                        size[count] = 0
+                        j = i + RLENGTH
+                    }
+                } else if (c >= "\300") {
+                    while (j <= n && substr(text, j, 1) >= "\200" && substr(text, j, 1) < "\300") j++
+                }
+                atom[count] = substr(text, i, j - i)
+            }
+        }
+        function visible(text,  i, total) {
+            scan(text)
+            total = 0
+            for (i = 1; i <= count; i++) total += size[i]
+            return total
+        }
+        function break_line() {
+            print line
+            line = after
+            used = after_width
+            fresh = 1
+            gap = ""
+            gap_width = 0
+        }
+        # Adds atoms from..to of the word, up to the given number of columns,
+        # and returns the first atom that is left
+        function take(from, to, columns) {
+            while (from <= to && (size[from] == 0 || columns > 0)) {
+                columns -= size[from]
+                used += size[from]
+                line = line atom[from++]
+            }
+            return from
+        }
+        # Puts the word in atoms from..to on the line. Its semicolons at the
+        # end do not count toward the length that decides whether it is split.
+        function place(from, to, columns, semicolons,  room) {
+            if (used + gap_width + columns > width) {
+                if (keep || columns - semicolons <= 10) {
+                    if (!fresh) break_line()
+                } else {
+                    if (!fresh && used + gap_width + 9 > width) break_line()
+                    if (!fresh) {
+                        line = line gap
+                        from = take(from, to, 8)
+                        line = line "-"
+                        columns -= 8
+                        break_line()
+                    }
+                    while (used + gap_width + columns > width) {
+                        line = line gap
+                        used += gap_width
+                        room = width - used - 1
+                        if (room < 1) room = 1
+                        if (room >= columns) break
+                        from = take(from, to, room)
+                        line = line "-"
+                        columns -= room
+                        break_line()
+                    }
+                }
+            }
+            line = line gap
+            used += gap_width
+            gap = ""
+            gap_width = 0
+            take(from, to, columns)
+            fresh = 0
+        }
+        BEGIN {
+            after = ENVIRON["WRAP_NEXT"]
+            after_width = visible(after)
+            line = ENVIRON["WRAP_FIRST"]
+            used = visible(line)
+        }
+        {
+            if (NR > 1) {
+                line = ($0 == "") ? "" : after
+                used = after_width
+            }
+            fresh = 1
+            gap = ""
+            gap_width = 0
+            scan($0)
+            start = 1
+            columns = semicolons = 0
+            for (k = 1; k <= count; k++) {
+                blank = (atom[k] == " " || atom[k] == "\t")
+                if (start < k && (blank || (semicolons && size[k] && atom[k] != ";"))) {
+                    place(start, k - 1, columns, semicolons)
+                    start = k
+                    columns = semicolons = 0
+                }
+                if (blank) {
+                    gap = gap atom[k]
+                    gap_width += (atom[k] == "\t") ? tab : 1
+                    start = k + 1
+                } else {
+                    columns += size[k]
+                    if (atom[k] == ";") semicolons++
+                }
+            }
+            if (start <= count) place(start, count, columns, semicolons)
+            print line
+        }
+    ' <<< "${1:-}"
 }
 
 

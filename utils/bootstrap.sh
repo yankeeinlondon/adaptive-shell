@@ -2663,48 +2663,10 @@ BOOTSTRAP_SUMMARY_NEXT=()
 
 # _bootstrap_wrap <first prefix> <next prefix> <text>
 #
-# Prints the text word-wrapped to 80 columns, the first line after the first
-# prefix and the rest after the next prefix. `{{TAG}}` markers take no width.
+# Wraps bootstrap output to at most 80 columns, or fewer on a narrower
+# terminal. Words stay whole, because people copy the paths and commands.
 function _bootstrap_wrap() {
-    local -r first="${1}" next="${2}"
-    awk -v first="${first}" -v next_prefix="${next}" -v width="${BOOTSTRAP_WIDTH:-80}" '
-        function visible(text,  plain) {
-            plain = text
-            gsub(/\{\{[A-Z_]+\}\}/, "", plain)
-            return length(plain)
-        }
-        {
-            line = first
-            used = visible(first)
-            empty = 1
-            rest = $0
-            gap = ""
-            # Runs of spaces between words are kept, so aligned columns stay aligned
-            while (rest != "") {
-                if (match(rest, /^ +/)) {
-                    gap = substr(rest, 1, RLENGTH)
-                    rest = substr(rest, RLENGTH + 1)
-                    continue
-                }
-                match(rest, /^[^ ]+/)
-                word = substr(rest, 1, RLENGTH)
-                rest = substr(rest, RLENGTH + 1)
-                sep = empty ? "" : gap
-                w = visible(word)
-                if (!empty && used + length(sep) + w > width) {
-                    print line
-                    line = next_prefix
-                    used = visible(next_prefix)
-                    sep = ""
-                }
-                line = line sep word
-                used += length(sep) + w
-                empty = 0
-                gap = ""
-            }
-            print line
-        }
-    ' <<< "${3}"
+    wrap_text --max 80 --keep-words --first "${1}" --next "${2}" -- "${3}"
 }
 
 # _bootstrap_summary_text <changed|failed> <entry>

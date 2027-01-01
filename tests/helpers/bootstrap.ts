@@ -63,6 +63,8 @@ is_mac() { [[ "${host}" == "mac" ]]; }
 is_windows() { [[ "${host}" == "windows" ]]; }
 is_linux() { [[ "${host}" == "linux" || "${host}" == "nixos" ]]; }
 is_nixos() { [[ "${host}" == "nixos" ]]; }
+# A wide terminal, so the bootstrap wraps at its own limit of 80 columns
+terminal_columns() { echo 200; }
 id() { if [[ "$1" == "-u" ]]; then echo ${uid}; else command id "$@"; fi; }
 _bootstrap_refresh_path() { :; }
 _nix_profile_verb() { echo add; }

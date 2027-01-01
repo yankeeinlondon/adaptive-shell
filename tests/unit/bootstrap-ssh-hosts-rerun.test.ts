@@ -17,7 +17,7 @@ bootstrap_pq_ssh_hosts`)
         expect(second).toContain('ASKED: Add your new keys to stranger?')
         expect(second).toContain('add ~/.ssh/id_rsa.pub to stranger by hand')
         expect(report).toMatch(/2\S* accept id_mldsa44_ed25519\S*\n.*home, plain/)
-        expect(report).toMatch(/legacy\S* accepts id_rsa \S*\(has the post-quantum key, but its OpenSSH can't\s+use it\)/)
+        expect(report).toMatch(/legacy\S* accepts id_rsa \S*\(has the post-quantum key, but its OpenSSH can't\s+use\s+it\)/)
         expect(report).toMatch(/gone\S* unreachable/)
       })
 

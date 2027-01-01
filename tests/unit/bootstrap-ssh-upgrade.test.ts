@@ -310,7 +310,7 @@ echo "== config"; cat "$ADAPTIVE_SSH_DIR/sshd_config"`)
       })
 
       it.each([
-        ['is not running', 'systemctl() { return 1; }', "✓ sshd has a post-quantum host key (sshd isn't running; it will use the\n      key when it starts)"],
+        ['is not running', 'systemctl() { return 1; }', "✓ sshd has a post-quantum host key (sshd isn't running; it will use the key\n      when it starts)"],
         ['has no service manager the bootstrap knows', 'has_command() { [ "$1" != systemctl ] && [ "$1" != rc-service ] && { [ "$1" = sudo ] || command -v "$1" > /dev/null; }; }', '→ restart sshd so it uses the key']
       ])('creates the host key when sshd %s', (_, setup, text) => {
         const result = runPqStep(`user_key; ${setup}; bootstrap_step_pq_ssh`)

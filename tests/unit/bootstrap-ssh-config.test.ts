@@ -82,8 +82,7 @@ extra
         • curve (~/.ssh/config)
     ✓ IdentityFile id_ed25519 → id_mldsa44_ed25519
         • both (~/.ssh/config)
-    ✓ IdentityFile adaptive-rsa-4096/id_rsa → id_mldsa44_ed25519, then
-      id_rsa
+    ✓ IdentityFile adaptive-rsa-4096/id_rsa → id_mldsa44_ed25519, then id_rsa
         • extra (~/.ssh/conf.d/extra)
         • backup: ~/.local/share/adaptive/ssh/config-backups/`)
         // a key that does not exist is only reported, since it may be on a drive that is unplugged

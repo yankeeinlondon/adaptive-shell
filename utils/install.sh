@@ -579,19 +579,6 @@ function _filter_and_link() {
             done
         fi
 
-        # Determine terminal width
-        local term_cols
-        if [[ -n "${COLUMNS:-}" ]]; then
-            term_cols="${COLUMNS}"
-        elif command -v tput >/dev/null 2>&1; then
-            term_cols=$(tput cols)
-        else
-            term_cols=80
-        fi
-        # Subtract a bit for safety/padding
-        local -i max_width=$((term_cols - 5))
-        if [[ $max_width -lt 20 ]]; then max_width=20; fi
-
         local -a pkgs=()
         # Read all matching packages
         while read -r pkg; do
@@ -613,39 +600,12 @@ function _filter_and_link() {
             local -r heading="$(tangerine "${label}")"
             printf "\n%s\n" "${heading}"
 
-            local current_line=""
-            local -i current_len=0
-
+            # Names stay whole, so they can be copied
+            local links=""
             for pkg in "${pkgs[@]}"; do
-                local -i pkg_len=${#pkg}
-
-                # Check if adding this package would exceed width
-                # We add 2 spaces padding if line is not empty
-                local -i added_len=$pkg_len
-                if [[ $current_len -gt 0 ]]; then
-                    added_len=$((pkg_len + 2))
-                fi
-
-                if [[ $((current_len + added_len)) -gt $max_width ]]; then
-                    # Flush current line
-                    echo "$current_line"
-                    current_line="$(link "$pkg" "$(_construct_pkg_url "$url_prefix" "$url_suffix" "$pkg")")"
-                    current_len=$pkg_len
-                else
-                    if [[ -z "$current_line" ]]; then
-                        current_line="$(link "$pkg" "$(_construct_pkg_url "$url_prefix" "$url_suffix" "$pkg")")"
-                        current_len=$pkg_len
-                    else
-                        current_line="${current_line}  $(link "$pkg" "$(_construct_pkg_url "$url_prefix" "$url_suffix" "$pkg")")"
-                        current_len=$((current_len + added_len))
-                    fi
-                fi
+                links="${links:+${links}  }$(link "$pkg" "$(_construct_pkg_url "$url_prefix" "$url_suffix" "$pkg")")"
             done
-
-            # Flush remaining
-            if [[ -n "$current_line" ]]; then
-                echo "$current_line"
-            fi
+            wrap_text --keep-words -- "${links}"
         fi
     ) 2>/dev/null
 }
